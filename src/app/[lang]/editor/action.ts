@@ -319,6 +319,14 @@ export namespace Action {
         dispatch({ type: 'UPDATE_BAND_PRINT_WHEN_EXPRESSION', payload: { bandId, printWhenExpression } })
     }
 
+    export function updateBandProps(
+        dispatch: React.Dispatch<ActionType>,
+        bandId: string,
+        props: Partial<Pick<Band, 'keepWithNext' | 'paragraph'>>,
+    ) {
+        dispatch({ type: 'UPDATE_BAND_PROPS', payload: { bandId, props } })
+    }
+
     // Set whether the band starts on a new page.
     
     export function toggleBandEnabled(dispatch: React.Dispatch<ActionType>, bandId: string) {
@@ -400,7 +408,7 @@ export namespace Action {
     
     export function updateReportSettings(
         dispatch: React.Dispatch<ActionType>,
-        settings: Partial<Pick<ReportTemplate, 'name' | 'titleNewPage' | 'summaryNewPage' | 'summaryWithPageHeaderAndFooter' | 'testDataPath'>>
+        settings: Partial<Pick<ReportTemplate, 'name' | 'layoutMode' | 'reflow' | 'titleNewPage' | 'summaryNewPage' | 'summaryWithPageHeaderAndFooter' | 'testDataPath'>>
     ) {
         dispatch({ type: 'UPDATE_REPORT_SETTINGS', payload: { settings } })
     }
@@ -571,7 +579,7 @@ export namespace Action {
             {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+                body: stringifyTemplateJson({
                     rootPath,
                     rootTemplate,
                     templateExpression,
@@ -579,7 +587,7 @@ export namespace Action {
                 }),
             }
         )
-        return await res.json()
+        return parseTemplateJson(await res.text()) as ResolveSubreportTemplatesResult
     }
 
     // =====================================

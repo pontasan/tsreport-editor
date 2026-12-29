@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { Font, TextMeasurer, createReport } from 'tsreport-core'
 import { convertEditorTemplateToCore } from '../src/app/[lang]/editor/template_converter'
 import { createDefaultElement, createDefaultTemplate, normalizeTemplate, type ReportTemplate } from '../src/app/[lang]/editor/reducer'
-import { getTableColumns, getTableSectionRows, setTableColumns, setTableSectionRows, updateTableChildren } from '../src/app/[lang]/editor/table_editor_model'
+import { getTableColumns, getTableSectionRows, setTableColumns, updateTableChildren, updateTableColumnProps } from '../src/app/[lang]/editor/table_editor_model'
 
 describe('table editor integration', () => {
     // Verify legacy flat table properties migrate into the children-tree structure on normalize
@@ -134,5 +137,103 @@ describe('table editor integration', () => {
         expect(element.headerRows[0].cells[0].colSpan).toBe(2)
         expect(element.headerRows[0].cells[0].backcolor).toBe('#FFF4CC')
         expect(element.detailRows[0].cells[0].expression).toBe('field.name')
+    })
+
+    // Verify tableAutoWidth, dataSourceExpression, and per-column minWidth / maxWidth convert and execute in flow layout
+    it('supports tableAutoWidth, dataSourceExpression, and column minWidth/maxWidth in flow layout', () => {
+        const fontBuffer = readFileSync(resolve(process.cwd(), 'app/[lang]/fonts/NotoSansJP-VariableFont_wght.ttf'))
+        const font = Font.load(fontBuffer.buffer.slice(fontBuffer.byteOffset, fontBuffer.byteOffset + fontBuffer.byteLength) as ArrayBuffer)
+        const fontMap = new Map([['NotoSansJP', new TextMeasurer(font)]])
+
+        const template = createDefaultTemplate()
+        template.layoutMode = 'flow'
+        template.pageSettings = {
+            ...template.pageSettings,
+            size: 'custom',
+            width: 300,
+            height: 200,
+            marginTop: 0,
+            marginBottom: 0,
+            marginLeft: 0,
+            marginRight: 0,
+            columnWidth: 300,
+        }
+        const detailBand = template.bands.find(function (band) { return band.type === 'detail' })!
+        let table = createDefaultElement('table_auto', 'table', 0, 0, 240, 80)
+        table.tableAutoWidth = true
+        table.dataSourceExpression = 'param.items'
+
+        const headerRows = getTableSectionRows(table, 'header')
+        const detailRows = getTableSectionRows(table, 'detail')
+        const footerRows = getTableSectionRows(table, 'footer')
+        table = {
+            ...table,
+            ...updateTableChildren(table, {
+                headerRows: [{
+                    height: 20,
+                    cells: [
+                        { ...headerRows[0]!.cells[0]!, expression: '"ID"', style: { ...headerRows[0]!.cells[0]!.style, fontFamily: 'NotoSansJP' } },
+                        { ...headerRows[0]!.cells[1]!, expression: '"Description"', style: { ...headerRows[0]!.cells[1]!.style, fontFamily: 'NotoSansJP' } },
+                    ],
+                }],
+                detailRows: [{
+                    height: 18,
+                    cells: [
+                        { ...detailRows[0]!.cells[0]!, expression: 'field.code', style: { ...detailRows[0]!.cells[0]!.style, fontFamily: 'NotoSansJP' } },
+                        { ...detailRows[0]!.cells[1]!, expression: 'field.label', style: { ...detailRows[0]!.cells[1]!.style, fontFamily: 'NotoSansJP' } },
+                    ],
+                }],
+                footerRows: footerRows.map(function (r) {
+                    return {
+                        ...r,
+                        cells: r.cells.map(function (c, idx) {
+                            return { ...c, expression: idx === 0 ? '"Total"' : '"2"', style: { ...c.style, fontFamily: 'NotoSansJP' } }
+                        }),
+                    }
+                }),
+            }),
+        }
+        let cols = getTableColumns(table)
+        cols = updateTableColumnProps(cols, 0, { minWidth: 40, maxWidth: 70 })
+        cols = updateTableColumnProps(cols, 1, { minWidth: 120, maxWidth: 200 })
+        table = { ...table, ...setTableColumns(table, cols) }
+        detailBand.elements = [table]
+        template.bands = [detailBand]
+
+        const normalized = normalizeTemplate(JSON.parse(JSON.stringify(template)) as ReportTemplate)
+        const normalizedDetail = normalized.bands.find(function (b) { return b.type === 'detail' })!
+        const normalizedTable = normalizedDetail.elements[0]!
+        expect(normalizedTable.tableAutoWidth).toBe(true)
+        expect(normalizedTable.dataSourceExpression).toBe('param.items')
+        expect(getTableColumns(normalizedTable)[0]).toMatchObject({ minWidth: 40, maxWidth: 70 })
+        expect(getTableColumns(normalizedTable)[1]).toMatchObject({ minWidth: 120, maxWidth: 200 })
+
+        const coreTemplate = convertEditorTemplateToCore(normalized)
+        const coreTable = coreTemplate.bands.details![0]!.elements![0]!
+        expect(coreTable).toMatchObject({
+            type: 'table',
+            autoWidth: true,
+            dataSourceExpression: 'param.items',
+            columns: [
+                { minWidth: 40, maxWidth: 70 },
+                { minWidth: 120, maxWidth: 200 },
+            ],
+        })
+
+        const doc = createReport(
+            coreTemplate,
+            {
+                rows: [{}],
+                parameters: {
+                    items: [
+                        { code: 'A1', label: '自動列幅調整と最小最大制約のテスト行' },
+                        { code: 'B2', label: '2行目のデータ' },
+                    ],
+                },
+            },
+            { fontMap },
+        )
+        expect(doc.pages.length).toBe(1)
+        expect(doc.pages[0]!.children.length).toBeGreaterThan(0)
     })
 })

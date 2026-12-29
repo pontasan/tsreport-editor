@@ -72,8 +72,27 @@ export function cloneTableRow(row: TableRow): TableRow {
 export function cloneTableColumn(column: TableColumn): TableColumn {
     return {
         width: column.width,
+        ...(column.minWidth !== undefined ? { minWidth: column.minWidth } : {}),
+        ...(column.maxWidth !== undefined ? { maxWidth: column.maxWidth } : {}),
         style: cloneTableCellStyle(column.style),
     }
+}
+
+export function updateTableColumnProps(
+    columns: TableColumn[],
+    columnIndex: number,
+    props: { width?: number, minWidth?: number | null, maxWidth?: number | null },
+): TableColumn[] {
+    const nextColumns = columns.map(cloneTableColumn)
+    if (columnIndex < 0 || columnIndex >= nextColumns.length) return nextColumns
+    const next = { ...nextColumns[columnIndex]! }
+    if (props.width !== undefined) next.width = props.width
+    if (props.minWidth === null) delete next.minWidth
+    else if (props.minWidth !== undefined) next.minWidth = props.minWidth
+    if (props.maxWidth === null) delete next.maxWidth
+    else if (props.maxWidth !== undefined) next.maxWidth = props.maxWidth
+    nextColumns[columnIndex] = next
+    return nextColumns
 }
 
 export function updateTableColumnStyle(columns: TableColumn[], columnIndex: number, style: Partial<TableColumn['style']>): TableColumn[] {

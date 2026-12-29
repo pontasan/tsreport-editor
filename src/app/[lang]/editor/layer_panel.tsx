@@ -234,21 +234,23 @@ export default function LayerPanel(props: Props) {
     // imported document and create thousands of layer rows in one React commit.
     const treeRef = useRef<HTMLDivElement>(null)
     const selectedKey = selectedElementIds.length === 1 ? selectedElementIds[0]! : ''
-    useEffect(() => {
-        if (selectedKey === '') return
-        // Expand every container on the path to the selected element
-        const ancestors = findAncestorIds(template.bands, selectedKey)
-        if (ancestors.length > 0) {
-            setExpandedIds(prev => {
+    const [prevExpandTarget, setPrevExpandTarget] = useState({ selectedKey: '', bands: template.bands })
+    if (prevExpandTarget.selectedKey !== selectedKey || prevExpandTarget.bands !== template.bands) {
+        setPrevExpandTarget({ selectedKey, bands: template.bands })
+        if (selectedKey !== '') {
+            const ancestors = findAncestorIds(template.bands, selectedKey)
+            if (ancestors.length > 0) {
                 let changed = false
-                const next = new Set(prev)
+                const next = new Set(expandedIds)
                 for (let i = 0; i < ancestors.length; i++) {
                     if (!next.has(ancestors[i]!)) { next.add(ancestors[i]!); changed = true }
                 }
-                return changed ? next : prev
-            })
+                if (changed) {
+                    setExpandedIds(next)
+                }
+            }
         }
-    }, [selectedKey, template.bands])
+    }
     // Scroll only once per new selection (after ancestor auto-expand renders the
     // node), not every time an unrelated container is expanded.
     const pendingScrollRef = useRef<string>('')

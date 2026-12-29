@@ -13,7 +13,7 @@ import styles from './workspace_panel.module.css'
 
 type FileEntry = Action.WorkspaceFileEntry
 
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.avif', '.bmp', '.ico', '.tiff', '.tif'])
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.dxf', '.webp', '.avif', '.bmp', '.ico', '.tiff', '.tif'])
 
 function getFileIconInfo(name: string): { icon: string, className: string } {
     if (name.endsWith('.report')) return { icon: 'pi pi-file-edit', className: styles.report }
@@ -148,11 +148,8 @@ export default function WorkspacePanel(props: Props) {
         return { canRead: best.canRead, canWrite: best.canWrite, isOwn: false }
     }
 
-    // Fetch entries within a directory
-    function fetchEntries(workspace: string, subPath: string) {
+    function loadEntriesAsync(workspace: string, subPath: string) {
         const key = subPath === '' ? workspace : workspace + '/' + subPath
-        setLoadingCount(function (c) { return c + 1 })
-        setLoadingKeys(function (prev) { const next = new Set(prev); next.add(key); return next })
         Action.getEntries(workspace, subPath).then(function (result) {
             setEntries(function (prev) {
                 const next = new Map(prev)
@@ -167,42 +164,67 @@ export default function WorkspacePanel(props: Props) {
         })
     }
 
+    // Fetch entries within a directory
+    function fetchEntries(workspace: string, subPath: string) {
+        const key = subPath === '' ? workspace : workspace + '/' + subPath
+        setLoadingCount(function (c) { return c + 1 })
+        setLoadingKeys(function (prev) { const next = new Set(prev); next.add(key); return next })
+        loadEntriesAsync(workspace, subPath)
+    }
+
+    function collectRevealTargets(workspace: string, subPath: string): Array<{ key: string, subPath: string }> {
+        const targets: Array<{ key: string, subPath: string }> = [{ key: workspace, subPath: '' }]
+        if (subPath !== '') {
+            const segments = subPath.split('/')
+            let currentPath = ''
+            for (let i = 0; i < segments.length; i++) {
+                currentPath = currentPath === '' ? segments[i]! : currentPath + '/' + segments[i]!
+                targets.push({ key: workspace + '/' + currentPath, subPath: currentPath })
+            }
+        }
+        return targets
+    }
+
     function expandToPath(workspace: string, subPath: string) {
+        const targets = collectRevealTargets(workspace, subPath)
         setExpandedPaths(function (prev) {
             const next = new Set(prev)
-            let currentPath = ''
-            next.add(workspace)
-            if (subPath !== '') {
-                const segments = subPath.split('/')
-                let i = 0
-                while (i < segments.length) {
-                    currentPath = currentPath === '' ? segments[i] : currentPath + '/' + segments[i]
-                    next.add(workspace + '/' + currentPath)
-                    i += 1
-                }
+            for (let i = 0; i < targets.length; i++) {
+                next.add(targets[i]!.key)
             }
             return next
         })
-
-        fetchEntries(workspace, '')
-        if (subPath === '') return
-
-        let currentPath = ''
-        const segments = subPath.split('/')
-        let i = 0
-        while (i < segments.length) {
-            currentPath = currentPath === '' ? segments[i] : currentPath + '/' + segments[i]
-            fetchEntries(workspace, currentPath)
-            i += 1
+        for (let i = 0; i < targets.length; i++) {
+            fetchEntries(workspace, targets[i]!.subPath)
         }
     }
 
     // Reveal + reload a folder on request from the parent (e.g. after a
     // subreport auto-created its report file in that folder).
     const revealSeq = props.revealRequest !== null ? props.revealRequest.seq : -1
+    const [prevRevealSeq, setPrevRevealSeq] = useState(-1)
+    if (revealSeq !== prevRevealSeq) {
+        setPrevRevealSeq(revealSeq)
+        if (props.revealRequest !== null) {
+            const targets = collectRevealTargets(props.revealRequest.workspace, props.revealRequest.path)
+            const nextExpanded = new Set(expandedPaths)
+            const nextLoadingKeys = new Set(loadingKeys)
+            for (let i = 0; i < targets.length; i++) {
+                nextExpanded.add(targets[i]!.key)
+                nextLoadingKeys.add(targets[i]!.key)
+            }
+            setExpandedPaths(nextExpanded)
+            setLoadingCount(loadingCount + targets.length)
+            setLoadingKeys(nextLoadingKeys)
+        }
+    }
     useEffect(function () {
         if (props.revealRequest === null) return
-        expandToPath(props.revealRequest.workspace, props.revealRequest.path)
+        const workspace = props.revealRequest.workspace
+        const targets = collectRevealTargets(workspace, props.revealRequest.path)
+        for (let i = 0; i < targets.length; i++) {
+            loadEntriesAsync(workspace, targets[i]!.subPath)
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [revealSeq])
 

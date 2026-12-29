@@ -9,6 +9,7 @@
 import { Button } from 'primereact/button'
 import { Dialog } from 'primereact/dialog'
 import { useEffect, useMemo, useState } from 'react'
+import { detectImageFormat } from 'tsreport-core'
 import { useUiMessages } from '@/lib/client/i18n/use_ui_messages'
 import { fetchImageBytes } from './image_store'
 import { dataUriToBytes, pngBytesToDataUri, registerPendingSliceSource } from './pending_slice_images'
@@ -41,6 +42,7 @@ export default function ImageSliceDialog(props: Props) {
     const [disabledPieces, setDisabledPieces] = useState<ReadonlySet<string>>(new Set())
     const [bytes, setBytes] = useState<Uint8Array | null>(null)
     const [applying, setApplying] = useState(false)
+    const [prevOpenTarget, setPrevOpenTarget] = useState<{ visible: boolean, target: Props['target'] }>({ visible: false, target: null })
 
     const element = useMemo(function () {
         if (target === null) return null
@@ -49,18 +51,19 @@ export default function ImageSliceDialog(props: Props) {
         return findImageElement(band.elements, target.elementId)
     }, [state.template, target])
 
-    useEffect(function () {
-        if (!visible) return
-        setPoints([])
-        setSelectedPointId(null)
-        setDisabledPieces(new Set())
-        setApplying(false)
-        setBytes(null)
-        if (element === null) return
-        if (element.source.startsWith('data:')) {
-            setBytes(dataUriToBytes(element.source))
-            return
+    if (prevOpenTarget.visible !== visible || prevOpenTarget.target !== target) {
+        setPrevOpenTarget({ visible, target })
+        if (visible) {
+            setPoints([])
+            setSelectedPointId(null)
+            setDisabledPieces(new Set())
+            setApplying(false)
+            setBytes(element !== null && element.source.startsWith('data:') ? dataUriToBytes(element.source) : null)
         }
+    }
+
+    useEffect(function () {
+        if (!visible || element === null || element.source.startsWith('data:')) return
         const url = resolveEditorImageRef(element.source, currentFile)
         if (url === null) return
         let cancelled = false
@@ -95,8 +98,14 @@ export default function ImageSliceDialog(props: Props) {
         })
     }
 
+    const isRasterSliceable = useMemo(function () {
+        if (bytes === null) return false
+        const fmt = detectImageFormat(bytes)
+        return fmt !== 'dxf' && fmt !== 'svg' && fmt !== 'unknown'
+    }, [bytes])
+
     async function executeSlice(): Promise<void> {
-        if (element === null || target === null || bytes === null || applying) return
+        if (element === null || target === null || bytes === null || !isRasterSliceable || applying) return
         setApplying(true)
         try {
             // Slice in element-local space, then re-anchor the pieces at the
@@ -143,7 +152,7 @@ export default function ImageSliceDialog(props: Props) {
             footer={(
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                     <Button label={ui.cancel} severity="secondary" size="small" onClick={onHide} />
-                    <Button label={ui.applySlice} icon="pi pi-th-large" size="small" disabled={bytes === null || applying} onClick={executeSlice} />
+                    <Button label={ui.applySlice} icon="pi pi-th-large" size="small" disabled={bytes === null || !isRasterSliceable || applying} onClick={executeSlice} />
                 </div>
             )}
         >

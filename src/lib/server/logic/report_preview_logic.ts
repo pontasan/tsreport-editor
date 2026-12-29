@@ -168,8 +168,107 @@ async function readExistingFile(targetPath: string): Promise<Buffer<ArrayBuffer>
 
 function buildTemplatePayload(templateJson: string, fontDir: string): PreviewTemplatePayload {
     const rawTemplate: unknown = parseTemplateJson(templateJson)
-    const template = toCoreTemplate(rawTemplate)
+    const template = sanitizeCoreTemplateForPreviewJson(toCoreTemplate(rawTemplate))
     return { template, fontIds: computeFontIds(rawTemplate, fontDir) }
+}
+
+const PREVIEW_PDF_ONLY_KEYS = new Set([
+    'pdfCmykJpeg',
+    'pdfSourceImage',
+    'pdfPaint',
+    'paintScope',
+    'pdfShading',
+    'textRun',
+    'richTextStream',
+    'valueStream',
+])
+
+function formatPackedHexColor(packed: number): string {
+    return '#' + (packed >>> 0).toString(16).padStart(6, '0')
+}
+
+function unpackMeshPatches(packed: { points: Float32Array, colors: Uint32Array }): Array<{ points: number[], colors: [string, string, string, string] }> {
+    const count = Math.floor(Math.min(packed.points.length / 32, packed.colors.length / 4))
+    const result: Array<{ points: number[], colors: [string, string, string, string] }> = []
+    for (let i = 0; i < count; i++) {
+        const pBase = i * 32
+        const cBase = i * 4
+        const points: number[] = []
+        for (let k = 0; k < 32; k++) points.push(packed.points[pBase + k]!)
+        result.push({
+            points,
+            colors: [
+                formatPackedHexColor(packed.colors[cBase]!),
+                formatPackedHexColor(packed.colors[cBase + 1]!),
+                formatPackedHexColor(packed.colors[cBase + 2]!),
+                formatPackedHexColor(packed.colors[cBase + 3]!),
+            ],
+        })
+    }
+    return result
+}
+
+function unpackMeshTriangles(packed: { points: Float32Array, colors: Uint32Array }): Array<{ points: number[], colors: [string, string, string] }> {
+    const count = Math.floor(Math.min(packed.points.length / 6, packed.colors.length / 3))
+    const result: Array<{ points: number[], colors: [string, string, string] }> = []
+    for (let i = 0; i < count; i++) {
+        const pBase = i * 6
+        const cBase = i * 3
+        const points: number[] = []
+        for (let k = 0; k < 6; k++) points.push(packed.points[pBase + k]!)
+        result.push({
+            points,
+            colors: [
+                formatPackedHexColor(packed.colors[cBase]!),
+                formatPackedHexColor(packed.colors[cBase + 1]!),
+                formatPackedHexColor(packed.colors[cBase + 2]!),
+            ],
+        })
+    }
+    return result
+}
+
+// Converts TypedArray-backed fields into standard JSON structures before
+// NextResponse.json sends the template to external PreviewConnector clients.
+function sanitizeCoreTemplateForPreviewJson<T>(value: T): T {
+    if (Array.isArray(value)) {
+        return value.map(function (item) { return sanitizeCoreTemplateForPreviewJson(item) }) as unknown as T
+    }
+    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) {
+        return value
+    }
+    const record = value as Record<string, unknown>
+    if (record.type === 'meshGradient') {
+        const existingPatches = Array.isArray(record.patches)
+            ? (record.patches as Array<{ points: number[], colors: [string, string, string, string] }>)
+            : []
+        const existingTriangles = Array.isArray(record.triangles)
+            ? (record.triangles as Array<{ points: number[], colors: [string, string, string] }>)
+            : []
+        const packedPatches = record.packedPatches as { points: Float32Array, colors: Uint32Array } | undefined
+        const packedTriangles = record.packedTriangles as { points: Float32Array, colors: Uint32Array } | undefined
+        const patches = packedPatches !== undefined && packedPatches.points instanceof Float32Array && packedPatches.colors instanceof Uint32Array
+            ? existingPatches.concat(unpackMeshPatches(packedPatches))
+            : existingPatches
+        const triangles = packedTriangles !== undefined && packedTriangles.points instanceof Float32Array && packedTriangles.colors instanceof Uint32Array
+            ? existingTriangles.concat(unpackMeshTriangles(packedTriangles))
+            : existingTriangles
+        const outMesh: Record<string, unknown> = { type: 'meshGradient' }
+        if (patches.length > 0) outMesh.patches = patches
+        if (triangles.length > 0) outMesh.triangles = triangles
+        if (record.lattice !== undefined) outMesh.lattice = sanitizeCoreTemplateForPreviewJson(record.lattice)
+        return outMesh as unknown as T
+    }
+    const out: Record<string, unknown> = {}
+    const keys = Object.keys(record)
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i]!
+        if (PREVIEW_PDF_ONLY_KEYS.has(key)) continue
+        const child = record[key]
+        if (child === undefined || ArrayBuffer.isView(child)) continue
+        out[key] = sanitizeCoreTemplateForPreviewJson(child)
+    }
+    return out as unknown as T
 }
 
 // The exact font id set the print batch loads for this template: the bundled default

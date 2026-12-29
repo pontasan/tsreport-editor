@@ -31,6 +31,17 @@ export default function FolderShareDialog(props: Props) {
     const [canRead, setCanRead] = useState(true)
     const [canWrite, setCanWrite] = useState(false)
     const [error, setError] = useState('')
+    const [prevOpenTarget, setPrevOpenTarget] = useState({ visible, path })
+
+    if (prevOpenTarget.visible !== visible || prevOpenTarget.path !== path) {
+        setPrevOpenTarget({ visible, path })
+        if (visible && path !== '') {
+            setGranteeKey('')
+            setCanRead(true)
+            setCanWrite(false)
+            setError('')
+        }
+    }
 
     function reload() {
         Action.listFolderShares(path).then(setRows).catch(function (e) { setError(errText(e)) })
@@ -38,13 +49,8 @@ export default function FolderShareDialog(props: Props) {
 
     useEffect(function () {
         if (visible && path !== '') {
-            setGranteeKey('')
-            setCanRead(true)
-            setCanWrite(false)
-            setError('')
-            reload()
+            Action.listFolderShares(path).then(setRows).catch(function (e) { setError(errText(e)) })
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visible, path])
 
     function handleShare() {

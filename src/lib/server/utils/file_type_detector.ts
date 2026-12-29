@@ -71,8 +71,17 @@ export function detectFileType(buffer: Buffer): FileTypeResult {
         }
     }
 
-    // MP4/MOV: offset4 "ftyp"
+    // ISO BMFF ("ftyp" at offset 4): AVIF ("avif" / "avis") or MP4/MOV
     if (len >= 8 && buffer[4] === 0x66 && buffer[5] === 0x74 && buffer[6] === 0x79 && buffer[7] === 0x70) {
+        if (
+            len >= 12
+            && buffer[8] === 0x61
+            && buffer[9] === 0x76
+            && buffer[10] === 0x69
+            && (buffer[11] === 0x66 || buffer[11] === 0x73)
+        ) {
+            return { category: 'image', mimeType: 'image/avif' }
+        }
         return { category: 'video', mimeType: 'video/mp4' }
     }
 

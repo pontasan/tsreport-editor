@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Font } from 'tsreport-core'
 import type { DataSource, RenderDocument, ReportTemplate } from 'tsreport-core'
 import type { PreviewConnector, PreviewTemplatePayload } from 'tsreport-react'
@@ -20,35 +20,42 @@ export function useEditorReportDocument(
     connector: PreviewConnector,
     workingDirectory?: string,
 ): EditorReportDocumentResult {
-    const [state, setState] = useState<EditorReportDocumentResult>({ document: null, fonts: null, error: null })
+    const runToken = useMemo(function () {
+        return { template, dataSource, baseFonts, resolveFontBytes, connector, workingDirectory }
+    }, [template, dataSource, baseFonts, resolveFontBytes, connector, workingDirectory])
+    const [state, setState] = useState<EditorReportDocumentResult & { token: object | null }>({
+        token: null,
+        document: null,
+        fonts: null,
+        error: null,
+    })
 
     useEffect(function () {
         let cancelled = false
         const worker = new Worker(new URL('./report_layout_worker.ts', import.meta.url), { type: 'module' })
         const effectiveFonts: Record<string, Font> = { ...baseFonts }
         const sentFontIds = new Set<string>()
-        setState({ document: null, fonts: null, error: null })
 
         worker.onmessage = function (event: MessageEvent<ReportLayoutWorkerResponse>) {
             if (cancelled) return
             const response = event.data
             if (response.type === 'error') {
-                setState({ document: null, fonts: null, error: new Error(response.message) })
+                setState({ token: runToken, document: null, fonts: null, error: new Error(response.message) })
                 worker.terminate()
                 return
             }
             if (response.type === 'done') {
-                setState({ document: response.document, fonts: effectiveFonts, error: null })
+                setState({ token: runToken, document: response.document, fonts: effectiveFonts, error: null })
                 worker.terminate()
                 return
             }
             void resolveResources(response.images, response.subreports).catch(function (error: unknown) {
-                if (!cancelled) setState({ document: null, fonts: null, error: error instanceof Error ? error : new Error(String(error)) })
+                if (!cancelled) setState({ token: runToken, document: null, fonts: null, error: error instanceof Error ? error : new Error(String(error)) })
                 worker.terminate()
             })
         }
         worker.onerror = function (event) {
-            if (!cancelled) setState({ document: null, fonts: null, error: new Error(event.message || 'Report layout worker failed') })
+            if (!cancelled) setState({ token: runToken, document: null, fonts: null, error: new Error(event.message || 'Report layout worker failed') })
             worker.terminate()
         }
 
@@ -103,7 +110,7 @@ export function useEditorReportDocument(
             }
             worker.postMessage(request, Object.values(fontSources))
         }).catch(function (error: unknown) {
-            if (!cancelled) setState({ document: null, fonts: null, error: error instanceof Error ? error : new Error(String(error)) })
+            if (!cancelled) setState({ token: runToken, document: null, fonts: null, error: error instanceof Error ? error : new Error(String(error)) })
             worker.terminate()
         })
 
@@ -111,7 +118,9 @@ export function useEditorReportDocument(
             cancelled = true
             worker.terminate()
         }
-    }, [template, dataSource, baseFonts, resolveFontBytes, connector, workingDirectory])
+    }, [template, dataSource, baseFonts, resolveFontBytes, connector, workingDirectory, runToken])
 
-    return state
+    return state.token === runToken
+        ? { document: state.document, fonts: state.fonts, error: state.error }
+        : { document: null, fonts: null, error: null }
 }

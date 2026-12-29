@@ -2,7 +2,7 @@
 
 import { Button } from 'primereact/button'
 import { Dialog } from 'primereact/dialog'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useUiMessages } from '@/lib/client/i18n/use_ui_messages'
 import { Action } from './action'
 
@@ -20,12 +20,14 @@ export default function ImportDataDialog(props: Props) {
     const [importFile, setImportFile] = useState<File | null>(null)
     const [isConfirmOpen, setIsConfirmOpen] = useState(false)
     const [importCompleted, setImportCompleted] = useState(false)
+    const [prevVisible, setPrevVisible] = useState(visible)
 
-    useEffect(function () {
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
         if (visible) {
             setImportFile(null)
         }
-    }, [visible])
+    }
 
     function executeImport() {
         if (importFile === null) return

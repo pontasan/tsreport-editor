@@ -46,6 +46,8 @@ export const TEMPLATE_SCHEMA = {
 
     template: {
         name: 'string — report name',
+        layoutMode: "optional 'flow' — opt into flow pagination across paragraphs, tables, and nested subreports (omit for standard band layout)",
+        reflow: 'optional { maxPasses?: number } — when layoutMode is "flow", resolves {{pages}} and {{page:anchorName}} in flow paragraphs up to maxPasses iterations',
         pageSettings: 'PageSettings object (see pageSettings)',
         bands: 'Band[] (see band)',
         groups: 'ReportGroup[] (see group). Empty array when no control breaks.',
@@ -74,6 +76,8 @@ export const TEMPLATE_SCHEMA = {
         height: 'number pt — the detail band repeats once per data row',
         startNewPage: 'boolean',
         splitType: "'Stretch' | 'Prevent' | 'Immediate' — behavior when the band does not fit on the page",
+        keepWithNext: 'optional boolean — detail band in flow layout: keep this band and the next detail band in the same column when they fit',
+        paragraph: 'optional ParagraphDef ({ orphans?: number, widows?: number, japanese?: boolean, hangingPunctuation?: boolean, float?: { side: "left"|"right", gap?: number, element }, footnote?: BandDef }) — flow paragraph defaults inherited by text elements in this band',
         elements: 'TemplateElement[]',
         printWhenExpression: 'string expression ("" = always print)',
         enabled: 'boolean',
@@ -130,7 +134,10 @@ export const TEMPLATE_SCHEMA = {
             lineSpacingType: "'single' | '1.5' | 'double' | 'proportional' | 'fixed' | 'minimum'",
             lineSpacingValue: 'number', letterSpacing: 'number pt', wordSpacing: 'number pt',
             firstLineIndent: 'number pt', leftIndent: 'number pt', rightIndent: 'number pt',
-            tabStopWidth: 'number pt', wrap: 'boolean',
+            tabStops: "TabStopDef[] — { position: number (pt from indented line start), alignment?: 'left' | 'center' | 'right' | 'decimal', alignOn?: string (single character for decimal alignment, default '.') }[]",
+            tabStopWidth: 'number pt',
+            paragraph: 'optional ParagraphDef | null — per-element flow paragraph settings ({ orphans, widows, japanese, hangingPunctuation, float, footnote }) overriding band.paragraph when layoutMode is "flow"',
+            wrap: 'boolean',
             shrinkToFit: 'boolean', minFontSize: 'number pt', fitWidth: 'boolean',
             anchorName: 'string', bookmarkLevel: 'number (0 = none)',
             hyperlinkType: "'' | 'reference' | 'localAnchor' | 'localPage' | 'remoteAnchor' | 'remotePage'",
@@ -168,9 +175,10 @@ export const TEMPLATE_SCHEMA = {
             pathStrokeJoin: "'miter' | 'round' | 'bevel'",
         },
         image: {
-            source: "string — workspace-relative path, e.g. 'assets/logo.png' (relative to the template's directory)",
+            source: "string — workspace-relative path, e.g. 'assets/logo.png' or 'drawings/part.dxf' (supports raster PNG/JPEG/WebP/AVIF and vector SVG/DXF ASCII & Binary, relative to the template's directory)",
             sourceExpression: 'string — dynamic source expression (overrides source)',
-            scaleMode: "'clip' | 'fillFrame' | 'retainShape' | 'realSize'",
+            sourceRect: 'optional { x: number, y: number, width: number, height: number } | null — normalized [0..1] pre-rotation source crop box (width > 0, height > 0)',
+            scaleMode: "'clip' | 'fillFrame' | 'retainShape' | 'cover' | 'realSize'",
             imageHAlign: "'left' | 'center' | 'right'", imageVAlign: "'top' | 'middle' | 'bottom'",
             onError: "'error' | 'blank' | 'icon'", lazy: 'boolean', lockAspectRatio: 'boolean (editor-only aid)',
         },
@@ -181,10 +189,10 @@ export const TEMPLATE_SCHEMA = {
             dataSourceExpression: 'string — expression producing the subreport data source ("" = inherit rows)',
         },
         table: {
-            description: 'Fixed-grid table. tableColumns defines column widths/styles; children hold '
-                + 'tableColumnFrame/tableRow structures maintained by the editor. For AI authoring, prefer '
-                + 'composing detail bands with textFields; use table only when a fixed grid is required.',
-            tableColumns: '{ width: pt, style: TableCellStyle }[]',
+            description: 'Grid table supporting repeating headers, row/col spans, nested cell elements, dataSourceExpression, and optional content-driven autoWidth.',
+            tableAutoWidth: 'boolean — fit text columns to their measured content under per-column minWidth/maxWidth constraints',
+            dataSourceExpression: 'string — expression returning detail rows array from the parent row ("" = main report rows)',
+            tableColumns: '{ width: pt (or ratio when tableAutoWidth is true), minWidth?: pt, maxWidth?: pt, style: TableCellStyle }[]',
             tableCellStyle: 'TableCellStyle — like style plus wrap/shrinkToFit/padding(number)/fitWidth',
         },
         crosstab: {

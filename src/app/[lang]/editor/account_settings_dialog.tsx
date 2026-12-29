@@ -3,7 +3,7 @@
 import { Button } from 'primereact/button'
 import { Dialog } from 'primereact/dialog'
 import { InputText } from 'primereact/inputtext'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useUiMessages } from '@/lib/client/i18n/use_ui_messages'
 import { Action } from './action'
 import SelectDropdown from './select_dropdown'
@@ -32,6 +32,15 @@ export default function AccountSettingsDialog(props: Props) {
     const [isConfirmOpen, setIsConfirmOpen] = useState(false)
     const [copied, setCopied] = useState(false)
     const [error, setError] = useState('')
+    const [prevSyncState, setPrevSyncState] = useState({ visible, currentDisplayName })
+
+    if (prevSyncState.visible !== visible || prevSyncState.currentDisplayName !== currentDisplayName) {
+        setPrevSyncState({ visible, currentDisplayName })
+        if (visible) {
+            setDisplayName(currentDisplayName)
+            setError('')
+        }
+    }
 
     function handleCopyKey() {
         navigator.clipboard.writeText(workspaceKey).then(function () {
@@ -39,13 +48,6 @@ export default function AccountSettingsDialog(props: Props) {
             setTimeout(function () { setCopied(false) }, 1500)
         }).catch(function () {})
     }
-
-    useEffect(function () {
-        if (visible) {
-            setDisplayName(currentDisplayName)
-            setError('')
-        }
-    }, [visible, currentDisplayName])
 
     function handleChangeColorMode(mode: 'rgb' | 'cmyk') {
         setError('')

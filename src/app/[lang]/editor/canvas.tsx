@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { buildSvgPathD, type Font, type PdfSourceVectorDef } from 'tsreport-core'
+import { buildSvgPathD, getImageDimensions, type Font, type PdfSourceVectorDef } from 'tsreport-core'
 import { Action } from './action'
 import { isModalDialogOpen } from './modal_state'
 import styles from './canvas.module.css'
@@ -12,7 +12,7 @@ import {
     type AffineMatrix, type BandCanvasTile, type FitResult,
 } from './element_renderer'
 import type { FontResource } from './font_loader'
-import { getImageStoreVersion, subscribeImageStore } from './image_store'
+import { fetchImageBytes, getImageStoreVersion, subscribeImageStore } from './image_store'
 import { resolveEditorImageRef, type EditorCurrentFile } from './resource_resolver'
 import type { OpenReportTemplate } from './subreport_support'
 import {
@@ -699,15 +699,15 @@ export default function Canvas(props: Props) {
         && selectedElementIds.length > 0
     const canvasRef = useRef<HTMLDivElement>(null)
     const stateRef = useRef(state)
-    stateRef.current = state
+    useLayoutEffect(function () {
+        stateRef.current = state
+    })
     const [btnHover, setBtnHover] = useState<{ label: string, rect: DOMRect } | null>(null)
     const [backgroundEdgeHover, setBackgroundEdgeHover] = useState(false)
-
-    useEffect(function () {
-        if (activeTool !== 'select' || editingElementId !== null || canvasBands.background === null) {
-            setBackgroundEdgeHover(false)
-        }
-    }, [activeTool, editingElementId, canvasBands.background])
+    const effectiveBackgroundEdgeHover = backgroundEdgeHover
+        && activeTool === 'select'
+        && editingElementId === null
+        && canvasBands.background !== null
 
     // Snaps a pt value to the user-configured grid spacing. gridSizePt is kept
     // strictly positive by the reducer, so this never divides by zero.
@@ -910,24 +910,52 @@ export default function Canvas(props: Props) {
         const resolved = resolveEditorImageRef(ref, currentFile)
         if (resolved === null) return
         imageLoadingRef.current.add(ref)
-        const img = new Image()
         const elId = element.id
         const elBand = bandId
-        img.onload = function () {
-            imageLoadingRef.current.delete(ref)
-            const nw = img.naturalWidth || img.width
-            const nh = img.naturalHeight || img.height
+
+        function commitNaturalSize(nw: number, nh: number) {
             if (nw <= 0 || nh <= 0) return
-            sizeMap.set(ref, { w: nw, h: nh })
-            // On image load complete: auto-adjust if lockAspectRatio is ON
-            const band = state.template.bands.find(b => b.id === elBand)
+            sizeMap.set(ref!, { w: nw, h: nh })
+            const band = state.template.bands.find(function (b) { return b.id === elBand })
             if (band === undefined) return
             const el = findElementInTree(band.elements, elId)
             if (el !== undefined && el.lockAspectRatio) {
                 applyNaturalAspectRatio(elId, elBand, el.width, el.height, el.x, el.y, nw, nh)
             }
         }
-        img.src = resolved
+
+        function probeWithDomImage() {
+            const img = new Image()
+            img.onload = function () {
+                imageLoadingRef.current.delete(ref!)
+                commitNaturalSize(img.naturalWidth || img.width, img.naturalHeight || img.height)
+            }
+            img.onerror = function () {
+                imageLoadingRef.current.delete(ref!)
+            }
+            img.src = resolved!
+        }
+
+        if (resolved.startsWith('data:')) {
+            probeWithDomImage()
+            return
+        }
+
+        fetchImageBytes(resolved).then(function (bytes) {
+            if (bytes === null) {
+                imageLoadingRef.current.delete(ref)
+                return
+            }
+            const dims = getImageDimensions(bytes)
+            if (dims !== null && dims.width > 0 && dims.height > 0) {
+                imageLoadingRef.current.delete(ref)
+                commitNaturalSize(dims.width, dims.height)
+                return
+            }
+            probeWithDomImage()
+        }, function () {
+            imageLoadingRef.current.delete(ref)
+        })
     }
 
     // Load the natural size of the selected image element
@@ -2937,7 +2965,7 @@ export default function Canvas(props: Props) {
 
                     {}
                     <div
-                        className={`${styles.bandsContainer} ${backgroundEdgeHover ? styles.backgroundElementEdgeHover : ''}`}
+                        className={`${styles.bandsContainer} ${effectiveBackgroundEdgeHover ? styles.backgroundElementEdgeHover : ''}`}
                         ref={bandsContainerRef}
                         onMouseDownCapture={handleBackgroundPriorityMouseDown}
                         onMouseMoveCapture={handleBackgroundPriorityMouseMove}

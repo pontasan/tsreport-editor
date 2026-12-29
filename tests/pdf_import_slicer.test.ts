@@ -440,4 +440,82 @@ describe('applySlicesToImport', () => {
         expect(result.elements[0]!.pathGradient.pdfShading?.native?.patternMatrix).toEqual([10, 0, 0, 10, 2, 3])
         expect(result.elements[1]!.pathGradient.pdfShading?.native?.patternMatrix).toEqual([10, 0, 0, 10, -3, 3])
     })
+
+    it('strips pdfPaint and parent paintScope when slicing a vector inside a Form while keeping untouched Form images', async () => {
+        const slicedForm = createDefaultElement('el_0', 'frame', 0, 0, 100, 100)
+        slicedForm.importedPdfRenderState = {
+            common: {},
+            frame: {
+                pdfForm: {
+                    bbox: [0, 0, 100, 100],
+                    matrix: [1, 0, 0, 1, 0, 0],
+                    invocationMatrix: [1, 0, 0, 1, 0, 0],
+                    paintScope: {
+                        resources: {},
+                        objects: {},
+                        images: {},
+                        tail: [],
+                        count: 1,
+                        digest: 'sealed-form',
+                    },
+                },
+            },
+        }
+        const lockedPath = createDefaultElement('el_1', 'path', 0, 0, 20, 10)
+        lockedPath.pdfSourceLocked = true
+        lockedPath.importedPdfRenderState = {
+            common: { pdfPaint: [{ operator: 'f', operands: [] }] },
+            path: {
+                pdfSourceVector: {
+                    definitions: [{ commands: [0, 1, 1, 1, 3], coords: [0, 0, 20, 0, 20, 10, 0, 10] }],
+                    instances: [{ definitionIndex: 0, matrix: [1, 0, 0, 1, 0, 0] }],
+                },
+            },
+        }
+        slicedForm.children = [lockedPath]
+
+        const untouchedForm = createDefaultElement('el_2', 'frame', 0, 120, 50, 50)
+        untouchedForm.importedPdfRenderState = {
+            common: {},
+            frame: {
+                pdfForm: {
+                    bbox: [0, 0, 50, 50],
+                    matrix: [1, 0, 0, 1, 0, 0],
+                    invocationMatrix: [1, 0, 0, 1, 0, 0],
+                    paintScope: {
+                        resources: {},
+                        objects: {},
+                        images: { 'form_only.png': 'sha256:digest' },
+                        tail: [],
+                        count: 1,
+                        digest: 'untouched',
+                    },
+                },
+            },
+        }
+
+        const images = {
+            'form_only.png': new Uint8Array([9, 9]),
+            'unused.png': new Uint8Array([0]),
+        }
+        const targets: SliceTarget[] = [
+            { key: '0-0', indexPath: [0, 0], kind: 'path', rect: { x: 0, y: 0, width: 20, height: 10 } },
+        ]
+        // Vertical cut at x=10 crosses only lockedPath inside slicedForm (horizontal line at y=500 is below both forms)
+        const result = await applySlicesToImport([slicedForm, untouchedForm], images, targets, [point(1, 10, 500)], new Set(), 10)
+        expect(result.elements).toHaveLength(2)
+        const updatedForm = result.elements[0]!
+        expect(updatedForm.importedPdfRenderState?.frame?.pdfForm?.paintScope).toBeUndefined()
+        expect(updatedForm.children).toHaveLength(2)
+        for (const piece of updatedForm.children) {
+            expect(piece.pdfSourceLocked).toBe(false)
+            expect(piece.importedPdfRenderState?.common.pdfPaint).toBeUndefined()
+            expect(piece.importedPdfRenderState?.path?.pdfSourceVector).toBeUndefined()
+        }
+        expect(result.elements[1]!.importedPdfRenderState?.frame?.pdfForm?.paintScope?.images).toEqual({
+            'form_only.png': 'sha256:digest',
+        })
+        expect(result.images['form_only.png']).toBe(images['form_only.png'])
+        expect(result.images['unused.png']).toBeUndefined()
+    })
 })

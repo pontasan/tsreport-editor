@@ -23,8 +23,24 @@ export type McpGlobalSettings = {
     port: number
 }
 
-let server: Server | null = null
-let listeningPort = 0
+type McpServerState = {
+    server: Server | null
+    listeningPort: number
+}
+
+const STATE_KEY = '__tsreportMcpServerState'
+const state = mcpServerState()
+
+function mcpServerState(): McpServerState {
+    const globalRecord = globalThis as typeof globalThis & { __tsreportMcpServerState?: McpServerState }
+    if (globalRecord[STATE_KEY] === undefined) {
+        globalRecord[STATE_KEY] = {
+            server: null,
+            listeningPort: 0
+        }
+    }
+    return globalRecord[STATE_KEY]
+}
 
 export namespace McpServerLogic {
 
@@ -78,17 +94,18 @@ async function upsertProperty(client: ClientBase, key: string, value: string, op
 
 async function applySettings(settings: McpGlobalSettings): Promise<void> {
     const shouldListen = settings.enabled && Number.isInteger(settings.port) && settings.port > 0 && settings.port < 65536
-    if (server !== null && (!shouldListen || listeningPort !== settings.port)) {
-        const closing = server
-        server = null
+    if (state.server !== null && (!shouldListen || state.listeningPort !== settings.port)) {
+        const closing = state.server
+        state.server = null
+        state.listeningPort = 0
         await new Promise<void>(function (resolve) { closing.close(function () { resolve() }) })
     }
-    if (!shouldListen || server !== null) {
+    if (!shouldListen || state.server !== null) {
         return
     }
     const created = createServer(handleRequest)
-    server = created
-    listeningPort = settings.port
+    state.server = created
+    state.listeningPort = settings.port
     await new Promise<void>(function (resolve, reject) {
         created.once('error', reject)
         created.listen(settings.port, function () {

@@ -262,7 +262,7 @@ export function prepareBandRender(
 
     function flushImported(end: number): void {
         if (importedStart < 0) return
-        const importedElements = band.elements.slice(importedStart, end)
+        const importedElements = sanitizePendingBatchImages(band.elements.slice(importedStart, end), currentFile)
         const hostTemplate = createBandHostTemplate(importedElements, bandWidth, bandHeight)
         const coreTemplate = convertEditorTemplateToCore(hostTemplate)
         const fontMap = buildFontMap(fontRegistry, null)
@@ -764,6 +764,8 @@ function convertTableForPreview(element: TemplateElement): TableDef {
         columns: columns.map(function (column) {
             return {
                 width: column.width,
+                minWidth: column.minWidth,
+                maxWidth: column.maxWidth,
                 style: convertCellStyleForPreview(column.style),
             }
         }),
@@ -1297,9 +1299,72 @@ function buildShapeRenderFill(element: TemplateElement): RenderRect['fill'] {
     }
 }
 
+function hasSynchronousIntrinsicImageDimensions(resolved: string | Uint8Array | null): boolean {
+    if (resolved === null) return false
+    if (resolved instanceof Uint8Array) return true
+    return resolved.startsWith('data:')
+}
+
+function isDxfSourceRef(sourceRef: string | null): boolean {
+    if (sourceRef === null) return false
+    const clean = sourceRef.split(/[?#]/, 1)[0] ?? sourceRef
+    return clean.toLowerCase().endsWith('.dxf')
+}
+
+function requiresIntrinsicImageDimensions(element: TemplateElement, sourceRef: string | null): boolean {
+    if (isDxfSourceRef(sourceRef)) return true
+    if (element.sourceRect !== null) return element.scaleMode !== 'fillFrame'
+    if (element.importedPdfRenderState?.image?.affineTransform !== undefined) return false
+    return element.scaleMode === 'cover'
+}
+
+function canRenderImageSynchronouslyInCore(
+    element: TemplateElement,
+    sourceRef: string | null,
+    resolved: string | Uint8Array | null,
+): boolean {
+    if (resolved === null) return false
+    if (!requiresIntrinsicImageDimensions(element, sourceRef)) return true
+    return hasSynchronousIntrinsicImageDimensions(resolved)
+}
+
+function sanitizePendingBatchImages(
+    elements: TemplateElement[],
+    currentFile: EditorCurrentFile | null,
+): TemplateElement[] {
+    let changed = false
+    const out: TemplateElement[] = new Array(elements.length)
+    for (let i = 0; i < elements.length; i++) {
+        const element = elements[i]!
+        let next = element
+        if (element.kind === 'image') {
+            const sourceRef = resolveImageSourceRef(element)
+            const resolved = sourceRef !== null ? resolveEditorCanvasImage(sourceRef, currentFile) : null
+            if (sourceRef !== null && !canRenderImageSynchronouslyInCore(element, sourceRef, resolved)) {
+                next = {
+                    ...element,
+                    source: '',
+                    sourceExpression: '',
+                    sourceRect: null,
+                    scaleMode: 'fillFrame',
+                    onError: 'blank',
+                }
+            }
+        } else if (element.children.length > 0) {
+            const nextChildren = sanitizePendingBatchImages(element.children, currentFile)
+            if (nextChildren !== element.children) {
+                next = { ...element, children: nextChildren }
+            }
+        }
+        if (next !== element) changed = true
+        out[i] = next
+    }
+    return changed ? out : elements
+}
+
 // Render an image element through core createReport so scaleMode / alignment
-// geometry (retainShape / clip / realSize / fillFrame) is computed by the same
-// engine code path as the preview and the PDF output.
+// geometry (retainShape / clip / realSize / fillFrame / cover) is computed by
+// the same engine code path as the preview and the PDF output.
 function buildImageNodes(
     nodes: RenderNode[],
     element: TemplateElement,
@@ -1308,13 +1373,15 @@ function buildImageNodes(
     defaultFontId: string,
 ): { images?: Record<string, string | Uint8Array>, handledByCore: boolean } {
     const sourceRef = resolveImageSourceRef(element)
-    if (sourceRef !== null && resolveEditorCanvasImage(sourceRef, currentFile) !== null) {
+    const resolvedImage = sourceRef !== null ? resolveEditorCanvasImage(sourceRef, currentFile) : null
+    const canLayoutInCore = canRenderImageSynchronouslyInCore(element, sourceRef, resolvedImage)
+    if (sourceRef !== null && canLayoutInCore) {
         // Fix the design-time source on the host element: dynamic expressions
         // were already reduced to a static reference by resolveImageSourceRef.
         const hostElement: TemplateElement = { ...element, source: sourceRef, sourceExpression: '' }
         const coreResult = buildCoreHostNodes(hostElement, fontRegistry, currentFile, {
             resolveImage: function (ref: string): string | Uint8Array | null {
-                return resolveEditorCanvasImage(ref, currentFile)
+                return ref === sourceRef ? resolvedImage : resolveEditorCanvasImage(ref, currentFile)
             },
         })
         if (coreResult !== null) {
@@ -1500,6 +1567,7 @@ function buildTextNodes(
         leftIndent: element.leftIndent,
         rightIndent: element.rightIndent,
         textTruncate: element.textTruncate,
+        tabStops: element.tabStops.length > 0 ? element.tabStops : undefined,
         tabStopWidth: element.tabStopWidth,
         direction: element.direction,
         wrap: element.wrap,

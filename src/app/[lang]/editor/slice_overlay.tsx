@@ -7,7 +7,7 @@
 // another line or point to attach them, select a point and press Delete to
 // remove it, click a piece's center marker to toggle the piece on/off.
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import {
     addSlicePoint, attachDroppedPoint, attachPointToLines, collectSliceLines, computeSlicePieces, deleteSlicePoint,
     moveSlicePoint, type SlicePoint, type SliceTarget,
@@ -38,9 +38,11 @@ export default function SliceOverlay(props: Props) {
     const { width, height, scale, targets, tintTargets, points, selectedPointId, disabledPieces, onPointsChange, onSelectPoint, onTogglePiece } = props
     const pointDragRef = useRef<{ pointId: number, startX: number, startY: number, clientX: number, clientY: number, moved: boolean } | null>(null)
     const pointsRef = useRef(points)
-    pointsRef.current = points
     const selectionRef = useRef(selectedPointId)
-    selectionRef.current = selectedPointId
+    useLayoutEffect(function () {
+        pointsRef.current = points
+        selectionRef.current = selectedPointId
+    })
 
     const pieces = useMemo(function () {
         return computeSlicePieces(targets, points)
@@ -51,18 +53,17 @@ export default function SliceOverlay(props: Props) {
     useEffect(function () {
         function handleKeyDown(e: KeyboardEvent): void {
             if (e.key !== 'Delete' && e.key !== 'Backspace') return
-            const selected = selectionRef.current
-            if (selected === null) return
+            if (selectedPointId === null) return
             const target = e.target
             if (target instanceof HTMLElement
                 && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
             e.preventDefault()
-            onPointsChange(deleteSlicePoint(pointsRef.current, selected))
+            onPointsChange(deleteSlicePoint(points, selectedPointId))
             onSelectPoint(null)
         }
         document.addEventListener('keydown', handleKeyDown)
         return function () { document.removeEventListener('keydown', handleKeyDown) }
-    }, [onPointsChange, onSelectPoint])
+    }, [points, selectedPointId, onPointsChange, onSelectPoint])
 
     function handleBackdropClick(e: React.MouseEvent<SVGRectElement>): void {
         // A click while a point is selected only clears the selection so a

@@ -160,6 +160,8 @@ function convertTableCellStyleProps(style: TableCellStyle) {
 function convertTableColumn(column: TableColumn) {
     return {
         width: column.width,
+        minWidth: column.minWidth,
+        maxWidth: column.maxWidth,
         style: convertTableCellStyleProps(column.style),
     }
 }
@@ -325,6 +327,8 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
                 firstLineIndent: el.firstLineIndent !== 0 ? el.firstLineIndent : undefined,
                 leftIndent: el.leftIndent !== 0 ? el.leftIndent : undefined,
                 rightIndent: el.rightIndent !== 0 ? el.rightIndent : undefined,
+                tabStops: el.tabStops.length > 0 ? el.tabStops : undefined,
+                paragraph: el.paragraph ?? undefined,
                 direction: el.direction !== 'ltr' ? el.direction : undefined,
                 wrap: el.wrap === false ? false : undefined,
                 shrinkToFit: el.shrinkToFit || undefined,
@@ -361,6 +365,8 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
                 firstLineIndent: el.firstLineIndent !== 0 ? el.firstLineIndent : undefined,
                 leftIndent: el.leftIndent !== 0 ? el.leftIndent : undefined,
                 rightIndent: el.rightIndent !== 0 ? el.rightIndent : undefined,
+                tabStops: el.tabStops.length > 0 ? el.tabStops : undefined,
+                paragraph: el.paragraph ?? undefined,
                 direction: el.direction !== 'ltr' ? el.direction : undefined,
                 textTruncate: el.textTruncate !== 'none' ? el.textTruncate : undefined,
                 wrap: el.wrap === false ? false : undefined,
@@ -441,9 +447,11 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
             const def: ImageDef = {
                 ...base,
                 ...el.importedPdfRenderState?.image,
+                ...(el.sourceRect !== null ? { affineTransform: undefined } : {}),
                 type: 'image',
                 source: el.source || undefined,
                 sourceExpression: el.sourceExpression || undefined,
+                sourceRect: el.sourceRect ?? undefined,
                 scaleMode: el.scaleMode,
                 hAlign: el.imageHAlign,
                 vAlign: el.imageVAlign,
@@ -548,6 +556,8 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
             return {
                 ...base,
                 type: 'table',
+                autoWidth: el.tableAutoWidth || undefined,
+                dataSourceExpression: el.dataSourceExpression || undefined,
                 columns: getTableColumns(el).map(convertTableColumn),
                 headerRows: convertTableRows(getTableSectionRows(el, 'header'), ctx),
                 detailRows: convertTableRows(getTableSectionRows(el, 'detail'), ctx),
@@ -596,6 +606,8 @@ function convertBand(band: Band, ctx: StyleContext): BandDef {
         height: band.height,
         startNewPage: band.startNewPage || undefined,
         splitType: band.splitType.toLowerCase() as 'stretch' | 'prevent' | 'immediate',
+        keepWithNext: band.keepWithNext || undefined,
+        paragraph: band.paragraph,
         printWhenExpression: band.printWhenExpression || undefined,
         elements: band.elements.length > 0 ? band.elements.map(function (el) { return convertElement(el, ctx) }) : undefined,
     }
@@ -675,6 +687,8 @@ export function convertEditorTemplateToCore(template: ReportTemplate): CoreTempl
 
     return {
         name: template.name,
+        layoutMode: template.layoutMode === 'flow' ? 'flow' : undefined,
+        reflow: template.layoutMode === 'flow' && template.reflow !== undefined ? template.reflow : undefined,
         page: {
             size: ps.size !== 'custom' ? ps.size : undefined,
             width: ps.width,

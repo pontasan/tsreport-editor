@@ -1,9 +1,13 @@
 // Workspace file-activity hot reload channel.
-// Editor and MCP writes publish process-local events that are delivered to
-// connected editors through the dedicated WebSocket listener.
+// Editor and MCP writes fan out events across all worker processes so every
+// connected editor receives updates regardless of which cluster worker owns
+// its WebSocket connection.
 
 import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { AuthenticationException } from '@/lib/common/exception/authentication_exception'
 import { AuthLogic } from '@/lib/server/logic/auth/auth_logic'
@@ -17,6 +21,9 @@ export const WORKSPACE_ACTIVITY_WS_PORT = 52007
 const HEARTBEAT_MS = 25000
 const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const INTERNAL_PUBLISH_PATH = '/publish'
+const INTERNAL_SYNC_MCP_PATH = '/sync-mcp'
+const DEFAULT_WORKER_REGISTRY_DIR = '/tmp/tsreport-workspace-activity'
+const HAS_PROC_FS = existsSync('/proc')
 
 type Subscriber = (event: WorkspaceActivityEvent) => void
 
@@ -30,8 +37,26 @@ type WorkspaceSocketClient = {
     incoming: Buffer
 }
 
+type WorkerRegistryRecord = {
+    pid: number
+    identity: string
+    port: number
+}
+
+export type WorkerControlHandlers = {
+    onPublish: (event: WorkspaceActivityEvent) => void
+    onSyncMcp: () => Promise<void>
+}
+
+export type WorkerControlHandle = {
+    port: number
+    registryFile: string
+    close: () => Promise<void>
+}
+
 type WorkspaceActivityState = {
     server: Server | null
+    controlHandle: WorkerControlHandle | null
     serverReady: Promise<void> | null
     subscribers: Set<Subscriber>
     wsClients: Set<WorkspaceSocketClient>
@@ -102,6 +127,14 @@ export namespace WorkspaceActivityLogic {
         }
     }
 
+    // Re-syncs the dedicated MCP listener across all registered worker processes.
+    export async function syncMcpAcrossWorkers(): Promise<void> {
+        const sent = await fanoutWorkerControlRequest(DEFAULT_WORKER_REGISTRY_DIR, INTERNAL_SYNC_MCP_PATH, '')
+        if (sent === 0) {
+            await syncLocalMcpListener()
+        }
+    }
+
 }
 
 async function publishEvent(payload: WorkspaceActivityEvent): Promise<void> {
@@ -111,7 +144,15 @@ async function publishEvent(payload: WorkspaceActivityEvent): Promise<void> {
 
 async function startServer(): Promise<void> {
     if (state.server !== null) return
-    const created = createServer(handleRequest)
+    const controlHandle = await startWorkerControlServer(DEFAULT_WORKER_REGISTRY_DIR, String(process.pid), {
+        onPublish: broadcastLocal,
+        onSyncMcp: syncLocalMcpListener
+    })
+    state.controlHandle = controlHandle
+    process.once('exit', function () {
+        rmSync(controlHandle.registryFile, { force: true })
+    })
+    const created = createServer(handleExternalHttpRequest)
     created.on('upgrade', function (req, socket, head) {
         handleUpgrade(req, socket, head)
     })
@@ -127,8 +168,74 @@ async function startServer(): Promise<void> {
     console.log('Workspace activity WebSocket listener started on port ' + WORKSPACE_ACTIVITY_WS_PORT)
 }
 
-function handleRequest(req: IncomingMessage, res: ServerResponse): void {
-    if (req.method !== 'POST' || req.url !== INTERNAL_PUBLISH_PATH || !isLoopback(req.socket.remoteAddress)) {
+function handleExternalHttpRequest(_req: IncomingMessage, res: ServerResponse): void {
+    res.writeHead(404)
+    res.end()
+}
+
+export async function startWorkerControlServer(
+    registryDir: string,
+    entryName: string,
+    handlers: WorkerControlHandlers
+): Promise<WorkerControlHandle> {
+    mkdirSync(registryDir, { recursive: true })
+    pruneStaleWorkerFiles(registryDir)
+    const controlServer = createServer(function (req, res) {
+        handleControlRequest(req, res, handlers)
+    })
+    await new Promise<void>(function (resolve, reject) {
+        controlServer.once('error', reject)
+        controlServer.listen({ port: 0, host: '127.0.0.1', exclusive: true }, function () {
+            controlServer.removeListener('error', reject)
+            resolve()
+        })
+    })
+    controlServer.on('error', function (e) { console.log(e) })
+    const address = controlServer.address() as AddressInfo
+    const identity = readProcessIdentity(process.pid)
+    if (identity === null) {
+        throw new Error('Failed to resolve current process identity')
+    }
+    const registryFile = join(registryDir, entryName + '.json')
+    const tempFile = join(registryDir, '.' + entryName + '.' + process.pid + '.tmp')
+    const record: WorkerRegistryRecord = {
+        pid: process.pid,
+        identity,
+        port: address.port
+    }
+    writeFileSync(tempFile, JSON.stringify(record), 'utf8')
+    renameSync(tempFile, registryFile)
+    return {
+        port: address.port,
+        registryFile,
+        close: async function () {
+            rmSync(registryFile, { force: true })
+            await new Promise<void>(function (resolve) {
+                controlServer.close(function () { resolve() })
+            })
+        }
+    }
+}
+
+function handleControlRequest(req: IncomingMessage, res: ServerResponse, handlers: WorkerControlHandlers): void {
+    if (req.method !== 'POST' || !isLoopback(req.socket.remoteAddress)) {
+        res.writeHead(404)
+        res.end()
+        return
+    }
+    if (req.url === INTERNAL_SYNC_MCP_PATH) {
+        req.resume()
+        handlers.onSyncMcp().then(function () {
+            res.writeHead(204)
+            res.end()
+        }, function (e) {
+            console.log(e)
+            res.writeHead(500)
+            res.end()
+        })
+        return
+    }
+    if (req.url !== INTERNAL_PUBLISH_PATH) {
         res.writeHead(404)
         res.end()
         return
@@ -139,7 +246,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     })
     req.on('end', function () {
         const event = JSON.parse(Buffer.concat(chunks).toString('utf8')) as WorkspaceActivityEvent
-        broadcastLocal(event)
+        handlers.onPublish(event)
         res.writeHead(204)
         res.end()
     })
@@ -163,6 +270,7 @@ function workspaceActivityState(): WorkspaceActivityState {
     if (globalRecord[STATE_KEY] === undefined) {
         globalRecord[STATE_KEY] = {
             server: null,
+            controlHandle: null,
             serverReady: null,
             subscribers: new Set<Subscriber>(),
             wsClients: new Set<WorkspaceSocketClient>()
@@ -211,14 +319,122 @@ async function loadFreshAccess(token: string): Promise<WorkspaceAccess> {
 }
 
 async function publishToWebSocketServer(event: WorkspaceActivityEvent): Promise<void> {
-    const res = await fetch('http://127.0.0.1:' + WORKSPACE_ACTIVITY_WS_PORT + INTERNAL_PUBLISH_PATH, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(event)
-    })
-    if (res.status !== 204) {
-        throw new Error('Workspace activity publish failed: ' + res.status)
+    const sent = await fanoutWorkerControlRequest(
+        DEFAULT_WORKER_REGISTRY_DIR,
+        INTERNAL_PUBLISH_PATH,
+        JSON.stringify(event)
+    )
+    if (sent === 0) {
+        throw new Error('Workspace activity publish failed: no active worker listeners')
     }
+}
+
+export async function fanoutWorkerControlRequest(
+    registryDir: string,
+    requestPath: string,
+    body: string
+): Promise<number> {
+    if (!existsSync(registryDir)) {
+        return 0
+    }
+    const targets = loadLiveWorkerTargets(registryDir)
+    if (targets.length === 0) {
+        return 0
+    }
+    const deliveries: Array<Promise<boolean>> = []
+    for (let i = 0; i < targets.length; i++) {
+        deliveries.push(deliverToWorkerTarget(targets[i], requestPath, body))
+    }
+    const results = await Promise.all(deliveries)
+    let delivered = 0
+    for (let i = 0; i < results.length; i++) {
+        if (results[i]) delivered++
+    }
+    return delivered
+}
+
+type LiveWorkerTarget = {
+    filePath: string
+    record: WorkerRegistryRecord
+}
+
+function pruneStaleWorkerFiles(registryDir: string): void {
+    loadLiveWorkerTargets(registryDir)
+}
+
+function loadLiveWorkerTargets(registryDir: string): LiveWorkerTarget[] {
+    const names = readdirSync(registryDir)
+    const targets: LiveWorkerTarget[] = []
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i]
+        if (name.startsWith('.') || !name.endsWith('.json')) continue
+        const filePath = join(registryDir, name)
+        let raw: string
+        try {
+            raw = readFileSync(filePath, 'utf8')
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue
+            throw e
+        }
+        const record = JSON.parse(raw) as WorkerRegistryRecord
+        if (readProcessIdentity(record.pid) !== record.identity) {
+            rmSync(filePath, { force: true })
+            continue
+        }
+        targets.push({ filePath, record })
+    }
+    return targets
+}
+
+async function deliverToWorkerTarget(target: LiveWorkerTarget, requestPath: string, body: string): Promise<boolean> {
+    try {
+        const res = await fetch('http://127.0.0.1:' + target.record.port + requestPath, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body
+        })
+        if (res.status !== 204) {
+            throw new Error('Workspace activity control request failed: ' + res.status)
+        }
+        return true
+    } catch (e) {
+        if (readProcessIdentity(target.record.pid) !== target.record.identity) {
+            rmSync(target.filePath, { force: true })
+            return false
+        }
+        throw e
+    }
+}
+
+export function readProcessIdentity(pid: number): string | null {
+    if (!Number.isInteger(pid) || pid <= 0) return null
+    if (HAS_PROC_FS) {
+        try {
+            const stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
+            const closeParen = stat.lastIndexOf(')')
+            if (closeParen < 0) return null
+            const fields = stat.slice(closeParen + 2).split(' ')
+            const startTime = fields[19]
+            if (startTime === undefined || startTime === '') return null
+            return pid + ':' + startTime
+        } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code
+            if (code === 'ENOENT' || code === 'ESRCH') return null
+            throw e
+        }
+    }
+    try {
+        process.kill(pid, 0)
+        return String(pid)
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ESRCH') return null
+        return String(pid)
+    }
+}
+
+async function syncLocalMcpListener(): Promise<void> {
+    const { McpServerLogic } = await import('./mcp_server_logic')
+    await McpServerLogic.syncListener()
 }
 
 function broadcastLocal(event: WorkspaceActivityEvent): void {

@@ -163,6 +163,28 @@ function rewriteImportedStateImageSources(
             },
         }
     }
+    if (frame?.pdfForm?.paintScope !== undefined) {
+        const prevImages = frame.pdfForm.paintScope.images
+        let keysChanged = false
+        const nextImages: Record<string, string> = {}
+        for (const key of Object.keys(prevImages)) {
+            const mappedKey = sourceMap.get(key) ?? key
+            if (mappedKey !== key) keysChanged = true
+            nextImages[mappedKey] = prevImages[key]!
+        }
+        if (keysChanged) {
+            frame = {
+                ...frame,
+                pdfForm: {
+                    ...frame.pdfForm,
+                    paintScope: {
+                        ...frame.pdfForm.paintScope,
+                        images: nextImages,
+                    },
+                },
+            }
+        }
+    }
     if (image === state.image && frame === state.frame) return state
     return { ...state, image, frame }
 }
@@ -495,15 +517,25 @@ function scaleNumbers(values: number[], factor: number): number[] {
 
 function scaleImportedPdfRenderState(state: ImportedPdfRenderState | null, factor: number): ImportedPdfRenderState | null {
     if (state === null) return state
+    const scaledCommon = { ...state.common }
+    delete scaledCommon.pdfPaint
     const source = state.path?.pdfSourceVector
+    let scaledFrame = state.frame
+    if (scaledFrame?.pdfForm?.paintScope !== undefined) {
+        const restForm = { ...scaledFrame.pdfForm }
+        delete restForm.paintScope
+        scaledFrame = { ...scaledFrame, pdfForm: restForm }
+    }
     return {
         ...state,
+        common: scaledCommon,
         text: state.text?.baselineOffset === undefined
             ? state.text
             : { ...state.text, baselineOffset: state.text.baselineOffset * factor },
         path: source === undefined ? state.path : {
             ...state.path,
             pdfSourceVector: {
+                ...(source.sourcePath !== undefined ? { sourcePath: source.sourcePath } : {}),
                 definitions: source.definitions,
                 instances: source.instances.map(function (instance) {
                     return {
@@ -513,6 +545,7 @@ function scaleImportedPdfRenderState(state: ImportedPdfRenderState | null, facto
                 }),
             },
         },
+        frame: scaledFrame,
     }
 }
 
@@ -580,6 +613,7 @@ function convertCoreElementBody(element: ElementDef, context: ConversionContext)
             const converted = createDefaultElement(id, 'image', element.x, element.y, element.width, element.height)
             converted.source = element.source ?? ''
             converted.sourceExpression = typeof element.sourceExpression === 'string' ? element.sourceExpression : ''
+            converted.sourceRect = element.sourceRect ?? null
             converted.scaleMode = element.scaleMode ?? 'retainShape'
             converted.imageHAlign = element.hAlign ?? 'center'
             converted.imageVAlign = element.vAlign ?? 'middle'
@@ -630,6 +664,7 @@ function convertCoreElementBody(element: ElementDef, context: ConversionContext)
 function createImportedPdfRenderState(element: ElementDef): ImportedPdfRenderState {
     const state: ImportedPdfRenderState = {
         common: {
+            pdfPaint: element.pdfPaint,
             blendMode: element.blendMode,
             overprintFill: element.overprintFill,
             overprintStroke: element.overprintStroke,
@@ -652,6 +687,8 @@ function createImportedPdfRenderState(element: ElementDef): ImportedPdfRenderSta
         state.text = { baselineOffset: element.baselineOffset }
     } else if (element.type === 'image') {
         state.image = {
+            pdfCmykJpeg: element.pdfCmykJpeg,
+            pdfSourceImage: element.pdfSourceImage,
             affineTransform: element.affineTransform,
             interpolate: element.interpolate,
             alternates: element.alternates,

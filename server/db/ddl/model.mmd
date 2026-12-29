@@ -1,0 +1,261 @@
+erDiagram
+    %% @model {"name":"Data Model","schema":"public","ddlFormat":"postgresql"}
+
+    UserAccount ||..o{ Session : ""
+    UserAccount ||..o{ OAuthClient : ""
+    UserAccount ||..o{ FolderShare : "owner"
+    UserAccount ||..o{ FolderShare : "grantee"
+    UserAccount ||..o{ PrintRequest : ""
+    OAuthClient ||..o{ OAuthAccessToken : ""
+    OAuthClient ||..o{ TemplateAccessGrant : ""
+    OAuthClient |o..o{ PrintRequest : ""
+    TemplateTag |o..o{ PrintRequest : ""
+
+    %% @doc ユーザーアカウント
+    %% @sequence UserAccountSeq: CREATE SEQUENCE UserAccountSeq
+    %% @index(postgresql) CREATE UNIQUE INDEX UserAccount_external_idx ON UserAccount (provider, externalId) WHERE externalId <> ''
+    UserAccount {
+        BIGINT id PK "ID"
+        %% @col notNull
+        TEXT displayName "表示名"
+        %% @col notNull
+        TEXT userId UK "ログインID"
+        %% @col notNull
+        TEXT pw "パスワードハッシュ"
+        %% @col notNull default='local'
+        TEXT provider "認証プロバイダ"
+        %% @col notNull default=''
+        TEXT externalId "外部認証ID"
+        %% @col notNull default=''
+        TEXT email "メールアドレス"
+        %% @col notNull
+        TEXT workspaceKey UK "ワークスペースキー"
+        %% @col notNull default=FALSE
+        BOOLEAN adminFlag "管理者フラグ"
+        %% @col notNull default=TRUE
+        BOOLEAN mcpEnabled "MCP有効フラグ"
+        %% @col notNull
+        TEXT mcpKey "MCP認証キー"
+        %% @col notNull default='rgb'
+        TEXT defaultColorMode "既定カラーモード"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc セッション
+    Session {
+        %% @col notNull ref=UserAccount.id
+        BIGINT fkUserAccount FK "ユーザーアカウントID"
+        %% @col notNull
+        TEXT token UK "セッショントークン"
+        %% @col notNull
+        TIMESTAMP expiration "有効期限"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc システムプロパティ
+    %% @sequence SystemPropertySeq: CREATE SEQUENCE SystemPropertySeq
+    SystemProperty {
+        BIGINT id PK "ID"
+        %% @col notNull
+        TEXT key UK "プロパティキー"
+        %% @col notNull
+        TEXT value "プロパティ値"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc OAuthクライアント
+    %% @sequence OAuthClientSeq: CREATE SEQUENCE OAuthClientSeq
+    OAuthClient {
+        BIGINT id PK "ID"
+        %% @col notNull
+        BIGINT fkUserAccount FK "所有アカウントID"
+        %% @col notNull
+        TEXT clientId UK "クライアントID"
+        %% @col notNull
+        TEXT clientSecret "クライアントシークレット"
+        %% @col notNull
+        TEXT scopes "スコープ"
+        %% @col notNull default=FALSE
+        BOOLEAN deleteFlag "削除フラグ"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc OAuthアクセストークン
+    %% @sequence OAuthAccessTokenSeq: CREATE SEQUENCE OAuthAccessTokenSeq
+    OAuthAccessToken {
+        BIGINT id PK "ID"
+        %% @col notNull ref=OAuthClient.id
+        BIGINT fkOAuthClient FK "OAuthクライアントID"
+        %% @col notNull
+        TEXT tokenHash UK "トークンハッシュ"
+        %% @col notNull
+        TEXT scopes "スコープ"
+        %% @col notNull
+        TIMESTAMP expiration "有効期限"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc テンプレート公開タグ
+    %% @sequence TemplateTagSeq: CREATE SEQUENCE TemplateTagSeq
+    %% @constraint UNIQUE (workspace, templatePath, tag)
+    TemplateTag {
+        BIGINT id PK "ID"
+        %% @col notNull
+        TEXT workspace "ワークスペースキー"
+        %% @col notNull
+        TEXT templatePath "テンプレートパス"
+        %% @col notNull
+        TEXT tag "タグ名"
+        %% @col notNull default=''
+        TEXT description "説明"
+        %% @col notNull
+        TEXT templateJson "テンプレートJSON"
+        %% @col notNull
+        TEXT endpoint "エンドポイント"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc 印字リクエスト
+    %% @sequence PrintRequestSeq: CREATE SEQUENCE PrintRequestSeq
+    %% @index CREATE INDEX idx_printrequest_status_id ON PrintRequest (status, id)
+    %% @index CREATE INDEX idx_printrequest_account_id ON PrintRequest (fkUserAccount, id)
+    PrintRequest {
+        BIGINT id PK "ID"
+        %% @col notNull
+        TEXT key UK "公開キー"
+        %% @col notNull
+        TEXT endpoint "エンドポイント"
+        %% @col notNull ref=UserAccount.id
+        BIGINT fkUserAccount FK "実行アカウントID"
+        %% @col notNull default='api'
+        TEXT via "印刷経路"
+        %% @col notNull default=''
+        TEXT workspace "ワークスペースキー"
+        %% @col notNull default=''
+        TEXT templatePath "テンプレートパス"
+        %% @col notNull default='pdf'
+        TEXT format "出力形式"
+        %% @col ref=OAuthClient.id
+        BIGINT fkOAuthClient FK "OAuthクライアントID"
+        %% @col ref=TemplateTag.id
+        BIGINT fkTemplateTag FK "テンプレート公開タグID"
+        %% @col notNull
+        TEXT requestBodyJson "リクエストボディJSON"
+        %% @col notNull
+        TEXT status "ステータス"
+        TEXT pdfPath "PDFファイルパス"
+        TEXT errorReason "エラー理由"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc テンプレートアクセス許可
+    %% @sequence TemplateAccessGrantSeq: CREATE SEQUENCE TemplateAccessGrantSeq
+    %% @constraint UNIQUE (fkOAuthClient, workspace, path)
+    %% @index CREATE INDEX idx_templateaccessgrant_workspace_path ON TemplateAccessGrant (workspace, path)
+    TemplateAccessGrant {
+        BIGINT id PK "ID"
+        %% @col notNull ref=OAuthClient.id
+        BIGINT fkOAuthClient FK "OAuthクライアントID"
+        %% @col notNull
+        TEXT workspace "ワークスペースキー"
+        %% @col notNull
+        TEXT path "対象パス"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc フォルダ共有
+    %% @sequence FolderShareSeq: CREATE SEQUENCE FolderShareSeq
+    %% @constraint UNIQUE (fkOwnerAccount, fkGranteeAccount, path)
+    FolderShare {
+        BIGINT id PK "ID"
+        %% @col notNull ref=UserAccount.id
+        BIGINT fkOwnerAccount FK "共有元アカウントID"
+        %% @col notNull ref=UserAccount.id
+        BIGINT fkGranteeAccount FK "共有先アカウントID"
+        %% @col notNull
+        TEXT path "共有フォルダパス"
+        %% @col notNull default=TRUE
+        BOOLEAN canRead "閲覧許可"
+        %% @col notNull default=FALSE
+        BOOLEAN canWrite "編集許可"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }
+
+    %% @doc バッチロック
+    %% @sequence BatchLockSeq: CREATE SEQUENCE BatchLockSeq
+    BatchLock {
+        BIGINT id PK "ID"
+        %% @col notNull
+        TEXT key UK "ロックキー"
+        BIGINT createUser "作成ユーザー"
+        BIGINT updateUser "更新ユーザー"
+        %% @col notNull
+        TIMESTAMP creation "作成日時"
+        %% @col notNull
+        TIMESTAMP modification "更新日時"
+        %% @col notNull
+        BIGINT version "バージョン"
+    }

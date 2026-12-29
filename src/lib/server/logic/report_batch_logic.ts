@@ -245,7 +245,7 @@ function createServerSubreportResolver(
             return { template: cached, workingDirectory: dirname(absolutePath) }
         }
 
-        const rawTemplate: unknown = JSON.parse(readFileSync(absolutePath, 'utf-8'))
+        const rawTemplate: unknown = parseTemplateJson(readFileSync(absolutePath, 'utf-8'))
         const template = toCoreTemplate(rawTemplate)
         collectFontIds(rawTemplate).forEach(function (fontId) { ensureFont(fontMap, fontId, fontDir) })
         templatesByPath.set(absolutePath, template)

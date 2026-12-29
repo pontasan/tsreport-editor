@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { validateExpressionSource } from 'tsreport-core'
+import { validateExpressionSource, type ParagraphDef } from 'tsreport-core'
 import { CmnInputText } from '@/lib/client/components/input/cmn-input-text'
 import { NumberUtils } from '@/lib/common/utils/number_utils'
 import { DisplayUnit, UnitUtils } from '@/lib/common/utils/unit_utils'
@@ -28,6 +28,7 @@ import {
     HAlign,
     PAGE_SIZES,
     State,
+    TabStopDef,
     TableCell,
     TableCellStyle,
     TableColumn,
@@ -49,6 +50,7 @@ import {
     updateTableCell,
     updateTableCellStyle,
     updateTableCellSpan,
+    updateTableColumnProps,
     updateTableColumnStyle,
     type TableBorderSideKey,
 } from './table_editor_model'
@@ -189,12 +191,17 @@ function SubreportTemplateExpressionField(props: {
     const [draft, setDraft] = useState(element.templateExpression)
     const [validationError, setValidationError] = useState<string | null>(null)
     const [isValidating, setIsValidating] = useState(false)
+    const [prevElementTarget, setPrevElementTarget] = useState({ id: element.id, expr: element.templateExpression })
     const requestIdRef = useRef(0)
 
-    useEffect(function () {
+    if (prevElementTarget.id !== element.id || prevElementTarget.expr !== element.templateExpression) {
+        setPrevElementTarget({ id: element.id, expr: element.templateExpression })
         setDraft(element.templateExpression)
         setValidationError(null)
         setIsValidating(false)
+    }
+
+    useEffect(function () {
         requestIdRef.current += 1
     }, [element.id, element.templateExpression])
 
@@ -440,6 +447,46 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
 
             <div className={styles.section}>
                 <div className={styles.sectionHeader}>レポート設定</div>
+                <div className={styles.field} data-help="report.layoutMode">
+                    <label className={styles.label}>レイアウトモード</label>
+                    <SelectDropdown
+                        className={styles.select}
+                        value={tmpl.layoutMode === 'flow' ? 'flow' : ''}
+                        onChange={(e) => {
+                            const isFlow = e.target.value === 'flow'
+                            Action.updateReportSettings(dispatch, {
+                                layoutMode: isFlow ? 'flow' : undefined,
+                                reflow: isFlow ? tmpl.reflow : undefined,
+                            })
+                        }}
+                    >
+                        <option value="">標準</option>
+                        <option value="flow">自動組版</option>
+                    </SelectDropdown>
+                </div>
+                {tmpl.layoutMode === 'flow' && (
+                    <div className={styles.field} data-help="report.reflowMaxPasses">
+                        <label className={styles.label}>再組版パス上限</label>
+                        <CmnInputText
+                            className={styles.input}
+                            value={tmpl.reflow?.maxPasses !== undefined ? NumberUtils.formatNumber(tmpl.reflow.maxPasses) : ''}
+                            placeholder="0"
+                            onBlur={(e) => {
+                                const trimmed = e.target.value.trim()
+                                if (trimmed === '') {
+                                    Action.updateReportSettings(dispatch, { reflow: undefined })
+                                    return
+                                }
+                                const v = NumberUtils.parseNumber(trimmed)
+                                if (v !== undefined && v > 0) {
+                                    Action.updateReportSettings(dispatch, { reflow: { maxPasses: Math.round(v) } })
+                                } else {
+                                    Action.updateReportSettings(dispatch, { reflow: undefined })
+                                }
+                            }}
+                        />
+                    </div>
+                )}
                 <label className={styles.checkbox} data-help="report.summaryWithPageHeaderAndFooter">
                     <input type="checkbox" checked={tmpl.summaryWithPageHeaderAndFooter} disabled={!summaryBand?.startNewPage}
                         onChange={(e) => Action.updateReportSettings(dispatch, { summaryWithPageHeaderAndFooter: e.target.checked })} />
@@ -556,6 +603,17 @@ function renderBandProperties(bandId: string, state: State, dispatch: React.Disp
                 </SelectDropdown>
             </div>
 
+            {band.type === 'detail' && (
+                <label className={styles.checkbox} data-help="band.keepWithNext">
+                    <input
+                        type="checkbox"
+                        checked={band.keepWithNext === true}
+                        onChange={(e) => Action.updateBandProps(dispatch, bandId, { keepWithNext: e.target.checked ? true : undefined })}
+                    />
+                    次バンドと同一列維持
+                </label>
+            )}
+
             {renderExpressionInput({
                 helpKey: 'band.printWhenExpression',
                 label: '表示条件式',
@@ -565,6 +623,10 @@ function renderBandProperties(bandId: string, state: State, dispatch: React.Disp
                 onBlur: () => Action.endTextInput(dispatch),
                 onChange: (value) => Action.updateBandPrintWhenExpression(dispatch, bandId, value)
             })}
+            {state.template.layoutMode === 'flow' && renderFlowParagraphControls(
+                band.paragraph ?? null,
+                (nextParagraph) => Action.updateBandProps(dispatch, bandId, { paragraph: nextParagraph ?? undefined }),
+            )}
             {(band.type === 'groupHeader' || band.type === 'groupFooter') && band.groupName !== undefined
                 && renderGroupProperties(band.groupName, state, dispatch)}
         </div>
@@ -688,16 +750,15 @@ function ElementProperties(props: {
 }) {
     const ui = useUiMessages()
     const { elementId, bandId, state, dispatch, fontList, currentFile, openReportTemplates, onResolvedSubreportTemplates } = props
+    const [borderOpen, setBorderOpen] = useState(false)
+    const [paddingOpen, setPaddingOpen] = useState(false)
+    const [hyperlinkOpen, setHyperlinkOpen] = useState(false)
     const element = getSelectedElement(state)
     if (element === undefined) return null
 
     const style = element.style
     const unit = state.displayUnit
     const unitLabel = UnitUtils.getUnitLabel(unit)
-
-    const [borderOpen, setBorderOpen] = useState(false)
-    const [paddingOpen, setPaddingOpen] = useState(false)
-    const [hyperlinkOpen, setHyperlinkOpen] = useState(false)
 
     if (hasLockedPdfSource(element)) {
         return localizeUiNode((
@@ -874,7 +935,7 @@ function ElementProperties(props: {
                 </div>
 
                 {/* ===== Element-specific sections ===== */}
-                {isText && renderTextProperties(element, elementId, bandId, dispatch, unitLabel, unit, hyperlinkOpen, setHyperlinkOpen, fontList)}
+                {isText && renderTextProperties(element, elementId, bandId, dispatch, unitLabel, unit, hyperlinkOpen, setHyperlinkOpen, fontList, state.template.layoutMode === 'flow')}
                 {element.kind === 'textField' && renderTextFieldProperties(element, elementId, bandId, dispatch)}
                 {element.kind === 'line' && renderLineProperties(element, elementId, bandId, dispatch)}
                 {(element.kind === 'rectangle' || element.kind === 'ellipse') && renderShapeProperties(element, elementId, bandId, dispatch)}
@@ -1039,6 +1100,80 @@ function renderPaddingSection(
     )
 }
 
+function renderFlowParagraphControls(
+    paragraph: ParagraphDef | null,
+    onChange: (next: ParagraphDef | null) => void,
+) {
+    function patchParagraph(patch: Partial<ParagraphDef>) {
+        const merged: ParagraphDef = { ...(paragraph ?? {}), ...patch }
+        if (merged.orphans === undefined && merged.widows === undefined
+            && merged.japanese === undefined && merged.hangingPunctuation === undefined
+            && merged.float === undefined && merged.footnote === undefined) {
+            onChange(null)
+            return
+        }
+        onChange(merged)
+    }
+
+    return (
+        <>
+            <div className={styles.subHeader}>段落制御</div>
+            <div className={styles.row}>
+                <div className={styles.field} data-help="flow.orphans">
+                    <label className={styles.label}>孤立行</label>
+                    <CmnInputText
+                        className={styles.input}
+                        value={paragraph?.orphans !== undefined ? NumberUtils.formatNumber(paragraph.orphans) : ''}
+                        placeholder="2"
+                        onBlur={(e) => {
+                            const trimmed = e.target.value.trim()
+                            if (trimmed === '') {
+                                patchParagraph({ orphans: undefined })
+                                return
+                            }
+                            const v = NumberUtils.parseNumber(trimmed)
+                            patchParagraph({ orphans: v !== undefined && v > 0 ? Math.round(v) : undefined })
+                        }}
+                    />
+                </div>
+                <div className={styles.field} data-help="flow.widows">
+                    <label className={styles.label}>寡婦行</label>
+                    <CmnInputText
+                        className={styles.input}
+                        value={paragraph?.widows !== undefined ? NumberUtils.formatNumber(paragraph.widows) : ''}
+                        placeholder="2"
+                        onBlur={(e) => {
+                            const trimmed = e.target.value.trim()
+                            if (trimmed === '') {
+                                patchParagraph({ widows: undefined })
+                                return
+                            }
+                            const v = NumberUtils.parseNumber(trimmed)
+                            patchParagraph({ widows: v !== undefined && v > 0 ? Math.round(v) : undefined })
+                        }}
+                    />
+                </div>
+            </div>
+            <label className={styles.checkbox} data-help="flow.japanese">
+                <input
+                    type="checkbox"
+                    checked={paragraph?.japanese === true}
+                    onChange={(e) => patchParagraph({ japanese: e.target.checked ? true : undefined })}
+                />
+                和文組版
+            </label>
+            <label className={styles.checkbox} data-help="flow.hangingPunctuation">
+                <input
+                    type="checkbox"
+                    checked={paragraph?.hangingPunctuation === true}
+                    onChange={(e) => patchParagraph({ hangingPunctuation: e.target.checked ? true : undefined })}
+                />
+                句読点ぶら下げ
+            </label>
+        </>
+    )
+}
+
 // =====================================
 // Common text properties (staticText/textField)
 // =====================================
@@ -1046,7 +1181,8 @@ function renderTextProperties(
     element: TemplateElement, elementId: string, bandId: string,
     dispatch: React.Dispatch<ActionType>, unitLabel: string, unit: string,
     hyperlinkOpen: boolean, setHyperlinkOpen: (v: boolean) => void,
-    fontList: FontEntry[]
+    fontList: FontEntry[],
+    isFlowLayout: boolean,
 ) {
     const style = element.style
     const updateProp = (p: Partial<TemplateElement>) => Action.updateElement(dispatch, elementId, bandId, p)
@@ -1243,6 +1379,96 @@ function renderTextProperties(
                         onBlur={(e) => updateProp({ rightIndent: NumberUtils.parseNumber(e.target.value) })} />
                 </div>
             </div>
+
+            <div className={styles.subHeader}>タブ位置</div>
+            {element.tabStops.map(function (stop: TabStopDef, i: number) {
+                const alignment = stop.alignment ?? 'left'
+                return (
+                    <div key={i}>
+                        <div className={styles.row}>
+                            <div className={styles.field} data-help="text.tabStops">
+                                <label className={styles.label}>位置 (pt)</label>
+                                <CmnInputText
+                                    className={styles.input}
+                                    value={NumberUtils.formatNumber(stop.position, 1)}
+                                    onBlur={(e) => {
+                                        const v = NumberUtils.parseNumber(e.target.value)
+                                        if (v === undefined || v < 0) return
+                                        const next = element.tabStops.slice()
+                                        next[i] = { ...stop, position: v }
+                                        updateProp({ tabStops: next })
+                                    }}
+                                />
+                            </div>
+                            <div className={styles.field} data-help="text.tabStops">
+                                <label className={styles.label}>配置</label>
+                                <SelectDropdown
+                                    className={styles.select}
+                                    value={alignment}
+                                    onChange={(e) => {
+                                        const nextAlign = e.target.value as NonNullable<TabStopDef['alignment']>
+                                        const next = element.tabStops.slice()
+                                        next[i] = {
+                                            position: stop.position,
+                                            alignment: nextAlign,
+                                            ...(nextAlign === 'decimal' ? { alignOn: stop.alignOn ?? '.' } : {}),
+                                        }
+                                        updateProp({ tabStops: next })
+                                    }}
+                                >
+                                    <option value="left">左</option>
+                                    <option value="center">中央</option>
+                                    <option value="right">右</option>
+                                    <option value="decimal">小数点揃え</option>
+                                </SelectDropdown>
+                            </div>
+                        </div>
+                        <div className={styles.row}>
+                            {alignment === 'decimal' && (
+                                <div className={styles.field} data-help="text.tabStops">
+                                    <label className={styles.label}>揃え文字</label>
+                                    <CmnInputText
+                                        className={styles.input}
+                                        value={stop.alignOn ?? '.'}
+                                        onBlur={(e) => {
+                                            const chars = [...e.target.value]
+                                            const ch = chars[0] ?? '.'
+                                            const next = element.tabStops.slice()
+                                            next[i] = { ...stop, alignOn: ch }
+                                            updateProp({ tabStops: next })
+                                        }}
+                                    />
+                                </div>
+                            )}
+                            <button
+                                type="button"
+                                className={styles.miniButton}
+                                onClick={() => updateProp({ tabStops: element.tabStops.filter(function (_, j) { return j !== i }) })}
+                            >
+                                削除
+                            </button>
+                        </div>
+                    </div>
+                )
+            })}
+            <button
+                type="button"
+                className={styles.addButton}
+                data-help="text.tabStops"
+                onClick={() => {
+                    const lastPos = element.tabStops.length > 0
+                        ? element.tabStops[element.tabStops.length - 1]!.position
+                        : 0
+                    updateProp({ tabStops: [...element.tabStops, { position: lastPos + element.tabStopWidth, alignment: 'left' }] })
+                }}
+            >
+                ＋ タブ位置を追加
+            </button>
+
+            {isFlowLayout && renderFlowParagraphControls(
+                element.paragraph,
+                (nextParagraph) => updateProp({ paragraph: nextParagraph }),
+            )}
 
             {/* Text control */}
             <div className={styles.subHeader}>テキスト制御</div>
@@ -1948,6 +2174,7 @@ function renderImageProperties(
                     <option value="clip">クリップ</option>
                     <option value="fillFrame">フレームに合わせる</option>
                     <option value="retainShape">比率を維持</option>
+                    <option value="cover">カバー</option>
                     <option value="realSize">実寸</option>
                 </SelectDropdown>
             </div>
@@ -1990,6 +2217,69 @@ function renderImageProperties(
                     onChange={(e) => updateProp({ lockAspectRatio: e.target.checked })} />
                 アスペクト比を維持
             </label>
+
+            <label className={styles.checkbox} data-help="image.sourceRect">
+                <input
+                    type="checkbox"
+                    checked={element.sourceRect !== null}
+                    onChange={(e) => updateProp({
+                        sourceRect: e.target.checked ? { x: 0, y: 0, width: 1, height: 1 } : null,
+                    })}
+                />
+                切り抜き領域
+            </label>
+            {element.sourceRect !== null && (
+                <>
+                    <div className={styles.row}>
+                        <div className={styles.field} data-help="image.sourceRect">
+                            <label className={styles.label}>開始X</label>
+                            <CmnInputText
+                                className={styles.input}
+                                value={NumberUtils.formatNumber(element.sourceRect.x, 3)}
+                                onBlur={(e) => {
+                                    const v = NumberUtils.parseNumber(e.target.value)
+                                    if (v !== undefined && Number.isFinite(v)) updateProp({ sourceRect: { ...element.sourceRect!, x: v } })
+                                }}
+                            />
+                        </div>
+                        <div className={styles.field} data-help="image.sourceRect">
+                            <label className={styles.label}>開始Y</label>
+                            <CmnInputText
+                                className={styles.input}
+                                value={NumberUtils.formatNumber(element.sourceRect.y, 3)}
+                                onBlur={(e) => {
+                                    const v = NumberUtils.parseNumber(e.target.value)
+                                    if (v !== undefined && Number.isFinite(v)) updateProp({ sourceRect: { ...element.sourceRect!, y: v } })
+                                }}
+                            />
+                        </div>
+                    </div>
+                    <div className={styles.row}>
+                        <div className={styles.field} data-help="image.sourceRect">
+                            <label className={styles.label}>幅</label>
+                            <CmnInputText
+                                className={styles.input}
+                                value={NumberUtils.formatNumber(element.sourceRect.width, 3)}
+                                onBlur={(e) => {
+                                    const v = NumberUtils.parseNumber(e.target.value)
+                                    if (v !== undefined && Number.isFinite(v) && v > 0) updateProp({ sourceRect: { ...element.sourceRect!, width: v } })
+                                }}
+                            />
+                        </div>
+                        <div className={styles.field} data-help="image.sourceRect">
+                            <label className={styles.label}>高さ</label>
+                            <CmnInputText
+                                className={styles.input}
+                                value={NumberUtils.formatNumber(element.sourceRect.height, 3)}
+                                onBlur={(e) => {
+                                    const v = NumberUtils.parseNumber(e.target.value)
+                                    if (v !== undefined && Number.isFinite(v) && v > 0) updateProp({ sourceRect: { ...element.sourceRect!, height: v } })
+                                }}
+                            />
+                        </div>
+                    </div>
+                </>
+            )}
 
             <CollapsibleHeader label="ハイパーリンク" open={hyperlinkOpen} onToggle={() => setHyperlinkOpen(!hyperlinkOpen)} />
             {hyperlinkOpen && renderHyperlinkSection(element, elementId, bandId, dispatch)}
@@ -2523,6 +2813,25 @@ function TablePropertiesPanel(props: {
 
     return localizeUiNode((
         <>
+            <div className={styles.section}>
+                <div className={styles.sectionHeader}>テーブル設定</div>
+                <label className={styles.checkbox} data-help="table.autoWidth">
+                    <input
+                        type="checkbox"
+                        checked={element.tableAutoWidth}
+                        onChange={(e) => updateProp({ tableAutoWidth: e.target.checked })}
+                    />
+                    列幅自動調整
+                </label>
+                {renderExpressionInput({
+                    helpKey: 'table.dataSourceExpression',
+                    label: 'データソース式',
+                    value: element.dataSourceExpression,
+                    onFocus: () => Action.beginTextInput(dispatch),
+                    onBlur: () => Action.endTextInput(dispatch),
+                    onChange: (value) => updateProp({ dataSourceExpression: value })
+                })}
+            </div>
             {}
             {selectedColumn !== null && (<>
                 <div className={styles.section}>
@@ -2532,12 +2841,48 @@ function TablePropertiesPanel(props: {
                         <CmnInputText className={styles.input} value={NumberUtils.formatNumber(selectedColumn.width, 1)}
                             onBlur={(e) => {
                                 const v = NumberUtils.parseNumber(e.target.value)
-                                if (v !== undefined) {
-                                    const next = tableColumns.map(function (c) { return { width: c.width, style: { ...c.style, border: { ...c.style.border } } } })
-                                    next[selectedColumnIndex] = { ...next[selectedColumnIndex]!, width: v }
-                                    updateProp(setTableColumns(element, next))
+                                if (v !== undefined && v > 0) {
+                                    updateProp(setTableColumns(element, updateTableColumnProps(tableColumns, selectedColumnIndex, { width: v })))
                                 }
                             }} />
+                    </div>
+                    <div className={styles.row}>
+                        <div className={styles.field} data-help="table.column.minWidth">
+                            <label className={styles.label}>最小幅 (pt)</label>
+                            <CmnInputText
+                                className={styles.input}
+                                value={selectedColumn.minWidth !== undefined ? NumberUtils.formatNumber(selectedColumn.minWidth, 1) : ''}
+                                onBlur={(e) => {
+                                    const trimmed = e.target.value.trim()
+                                    if (trimmed === '') {
+                                        updateProp(setTableColumns(element, updateTableColumnProps(tableColumns, selectedColumnIndex, { minWidth: null })))
+                                        return
+                                    }
+                                    const v = NumberUtils.parseNumber(trimmed)
+                                    if (v !== undefined && v >= 0) {
+                                        updateProp(setTableColumns(element, updateTableColumnProps(tableColumns, selectedColumnIndex, { minWidth: v })))
+                                    }
+                                }}
+                            />
+                        </div>
+                        <div className={styles.field} data-help="table.column.maxWidth">
+                            <label className={styles.label}>最大幅 (pt)</label>
+                            <CmnInputText
+                                className={styles.input}
+                                value={selectedColumn.maxWidth !== undefined ? NumberUtils.formatNumber(selectedColumn.maxWidth, 1) : ''}
+                                onBlur={(e) => {
+                                    const trimmed = e.target.value.trim()
+                                    if (trimmed === '') {
+                                        updateProp(setTableColumns(element, updateTableColumnProps(tableColumns, selectedColumnIndex, { maxWidth: null })))
+                                        return
+                                    }
+                                    const v = NumberUtils.parseNumber(trimmed)
+                                    if (v !== undefined && v > 0) {
+                                        updateProp(setTableColumns(element, updateTableColumnProps(tableColumns, selectedColumnIndex, { maxWidth: v })))
+                                    }
+                                }}
+                            />
+                        </div>
                     </div>
                     <div className={styles.row}>
                         <div className={styles.field}>

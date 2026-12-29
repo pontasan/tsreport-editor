@@ -12,7 +12,7 @@ import { Dialog } from 'primereact/dialog'
 import { Dropdown } from 'primereact/dropdown'
 import { InputText } from 'primereact/inputtext'
 import { Toast } from 'primereact/toast'
-import React, { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import type { DataSource, Font } from 'tsreport-core'
 import { validateExpressionSource } from 'tsreport-core'
 import { SystemAction } from '@/lib/client/components/system/action'
@@ -20,6 +20,7 @@ import { useSystem } from '@/lib/client/components/system/hooks'
 import { EDITOR_INSTANCE_ID } from '@/lib/client/utils/fetch_proxy'
 import { useMount } from '@/lib/client/hooks/mount'
 import { UnitUtils } from '@/lib/common/utils/unit_utils'
+import { parseTemplateJson, stringifyTemplateJson } from '@/lib/common/utils/template_json'
 import { resolveSupportedLanguage, type LanguageCode } from '@/lib/common/i18n/languages'
 import { workspaceActivityRevealPath, type WorkspaceActivityEvent } from '@/lib/common/workspace_activity_event'
 import {
@@ -363,7 +364,7 @@ export default function Form() {
 
     // JSON tab state management
     const [jsonTabStates, setJsonTabStates] = useState<Map<string, JsonTabState>>(new Map())
-    const editorStatesRef = useRef<Map<string, EditorState>>(new Map())
+    const [editorStates, setEditorStates] = useState<Map<string, EditorState>>(() => new Map())
     const jsonViewRef = useRef<EditorView | null>(null)
     const [subreportTemplateCache, setSubreportTemplateCache] = useState<Map<string, ReportTemplate>>(new Map())
     const [closeConfirmTabId, setCloseConfirmTabId] = useState<string | null>(null)
@@ -380,9 +381,11 @@ export default function Form() {
     const activeState = activeTabId !== null ? tabStates.get(activeTabId) ?? null : null
 
     // Active tab entry
-    const activeTab = activeTabId !== null
-        ? tabs.find(function (t) { return t.id === activeTabId }) ?? null
-        : null
+    const activeTab = useMemo(function () {
+        return activeTabId !== null
+            ? tabs.find(function (t) { return t.id === activeTabId }) ?? null
+            : null
+    }, [activeTabId, tabs])
     const activeTabType = activeTab !== null ? activeTab.type : null
 
     // Active JSON state
@@ -475,17 +478,45 @@ export default function Form() {
 
     // Custom dispatch (applies reducerWithHistory to the active tab's State)
     const activeTabIdRef = useRef(activeTabId)
-    activeTabIdRef.current = activeTabId
     const tabsRef = useRef(tabs)
-    tabsRef.current = tabs
     // Fresh-state mirrors so long-lived event handlers (the MCP activity
     // stream) can check dirtiness without capturing stale state.
     const savedTemplatesRef = useRef(savedTemplates)
-    savedTemplatesRef.current = savedTemplates
     const tabStatesRef = useRef(tabStates)
-    tabStatesRef.current = tabStates
     const jsonTabStatesRef = useRef(jsonTabStates)
-    jsonTabStatesRef.current = jsonTabStates
+    useLayoutEffect(function () {
+        activeTabIdRef.current = activeTabId
+        tabsRef.current = tabs
+        savedTemplatesRef.current = savedTemplates
+        tabStatesRef.current = tabStates
+        jsonTabStatesRef.current = jsonTabStates
+    })
+
+    // Check whether the tab is dirty using current React state (safe for render).
+    function isTabDirty(tab: TabEntry): boolean {
+        if (tab.type === 'report') {
+            const saved = savedTemplates.get(tab.id)
+            const current = tabStates.get(tab.id)
+            if (saved === undefined || current === undefined) return false
+            return current.template !== saved
+        }
+        const jsonState = jsonTabStates.get(tab.id)
+        if (jsonState === undefined) return false
+        return jsonState.content !== jsonState.originalContent
+    }
+
+    // Check whether the tab is dirty through fresh-state refs for long-lived event handlers.
+    function isTabDirtyLive(tab: TabEntry): boolean {
+        if (tab.type === 'report') {
+            const saved = savedTemplatesRef.current.get(tab.id)
+            const current = tabStatesRef.current.get(tab.id)
+            if (saved === undefined || current === undefined) return false
+            return current.template !== saved
+        }
+        const jsonState = jsonTabStatesRef.current.get(tab.id)
+        if (jsonState === undefined) return false
+        return jsonState.content !== jsonState.originalContent
+    }
 
     function findTabType(tabId: string): 'report' | 'json' | null {
         const currentTabs = tabsRef.current
@@ -500,7 +531,8 @@ export default function Form() {
         if (currentTabId === null) return
         if (findTabType(currentTabId) !== 'json') return
         if (jsonViewRef.current === null) return
-        editorStatesRef.current.set(currentTabId, jsonViewRef.current.state)
+        const liveState = jsonViewRef.current.state
+        setEditorStates(function (prev) { return new Map(prev).set(currentTabId, liveState) })
     }
 
     function persistCurrentJsonEditorState(nextTabId?: string): void {
@@ -589,7 +621,7 @@ export default function Form() {
                 handleJsonContentChange(tabId, newContent)
             })
         })
-        editorStatesRef.current.set(tabId, editorState)
+        setEditorStates(function (prev) { return new Map(prev).set(tabId, editorState) })
 
         setTabs(function (prev) { return prev.concat(entry) })
         setJsonTabStates(function (prev) { return new Map(prev).set(tabId, jsonState) })
@@ -633,7 +665,11 @@ export default function Form() {
             next.delete(tabId)
             return next
         })
-        editorStatesRef.current.delete(tabId)
+        setEditorStates(function (prev) {
+            const next = new Map(prev)
+            next.delete(tabId)
+            return next
+        })
     }
 
     function requestCloseTab(tabId: string) {
@@ -733,7 +769,8 @@ export default function Form() {
             let contentToSave = jsonState.content
             if (jsonViewRef.current !== null && activeTabIdRef.current === activeTabId) {
                 const liveState = jsonViewRef.current.state
-                editorStatesRef.current.set(activeTabId, liveState)
+                const currentActiveTabId = activeTabId
+                setEditorStates(function (prev) { return new Map(prev).set(currentActiveTabId, liveState) })
                 contentToSave = liveState.doc.toString()
             }
             Action.saveJsonFile(ws, activeTab.file.path, contentToSave).then(function () {
@@ -786,7 +823,6 @@ export default function Form() {
     const [mathFontResource, setMathFontResource] = useState<FontResource | null>(null)
     const [fontList, setFontList] = useState<FontEntry[]>([])
     const fontListRef = useRef(fontList)
-    fontListRef.current = fontList
     const [isPreviewOpen, setIsPreviewOpen] = useState(false)
     const [isTemplateTagDialogOpen, setIsTemplateTagDialogOpen] = useState(false)
     const [isUserManagementDialogOpen, setIsUserManagementDialogOpen] = useState(false)
@@ -816,6 +852,243 @@ export default function Form() {
     // canvas stops mousedown and PrimeReact's own outside-click never fires.
     const versionDropdownRef = useRef<Dropdown>(null)
     const versionDropdownAutoClose = useDropdownAutoClose(versionDropdownRef)
+
+    function refreshTemplateTags(workspace: string, templatePath: string): void {
+        Action.getTemplateTags(workspace, templatePath).then(setTemplateTags)
+    }
+
+    function resetReportTabToTemplate(tabId: string, template: ReportTemplate, version: TemplateVersionSelection): void {
+        const normalizedTemplate = normalizeTemplate(template)
+        setTabStates(function (prev) {
+            const current = prev.get(tabId)
+            if (current === undefined) return prev
+            const next = new Map(prev)
+            next.set(tabId, {
+                ...current,
+                template: normalizedTemplate,
+                selectedElementIds: [],
+                selectedBandId: null,
+                editingElementId: null,
+                elementIdCounter: computeElementIdCounter(normalizedTemplate),
+                history: { ...current.history, past: [], future: [], baseSnapshot: null, textInputActive: false }
+            })
+            return next
+        })
+        setSavedTemplates(function (prev) { return new Map(prev).set(tabId, normalizedTemplate) })
+        setTemplateVersionSelections(function (prev) { return new Map(prev).set(tabId, version) })
+    }
+
+    function applyReportDraftToTab(tabId: string, template: ReportTemplate): void {
+        const normalizedTemplate = normalizeTemplate(template)
+        setTabStates(function (prev) {
+            const current = prev.get(tabId)
+            if (current === undefined) return prev
+            const next = new Map(prev)
+            next.set(tabId, {
+                ...current,
+                template: normalizedTemplate,
+                selectedElementIds: [],
+                selectedBandId: null,
+                editingElementId: null,
+                elementIdCounter: computeElementIdCounter(normalizedTemplate),
+                history: { ...current.history, past: [], future: [], baseSnapshot: null, textInputActive: false }
+            })
+            return next
+        })
+    }
+
+    function resetJsonTabToContent(tabId: string, content: string, saved: boolean): void {
+        const current = jsonTabStatesRef.current.get(tabId)
+        if (current === undefined) return
+        const editorState = EditorState.create({
+            doc: content,
+            extensions: createJsonEditorExtensions(function (newContent: string) {
+                handleJsonContentChange(tabId, newContent)
+            })
+        })
+        setEditorStates(function (prev) { return new Map(prev).set(tabId, editorState) })
+        if (activeTabIdRef.current === tabId && jsonViewRef.current !== null) {
+            jsonViewRef.current.setState(editorState)
+        }
+        setJsonTabStates(function (prev) {
+            const state = prev.get(tabId)
+            if (state === undefined) return prev
+            const next = new Map(prev)
+            next.set(tabId, {
+                originalContent: saved ? content : state.originalContent,
+                content
+            })
+            return next
+        })
+    }
+
+    function nextActivityReloadSequence(tabId: string): number {
+        const sequence = (activityReloadSeqRef.current.get(tabId) ?? 0) + 1
+        activityReloadSeqRef.current.set(tabId, sequence)
+        return sequence
+    }
+
+    // Update tabs when files are renamed.
+    // For workspace renames, oldPath is empty, workspace is the old name, and newPath is the new name.
+    // For entry renames, workspace is fixed and oldPath/newPath are file paths.
+    function handleDeleteFile(workspace: string, filePath: string, isDirectory: boolean) {
+        const prefix = makeTabId(workspace, filePath)
+        // Collect target tab IDs.
+        const idsToClose: string[] = []
+        const currentTabs = tabsRef.current
+        for (let i = 0; i < currentTabs.length; i++) {
+            const tab = currentTabs[i]
+            if (tab.file.workspace !== workspace) continue
+            if (isDirectory) {
+                if (tab.id === prefix || tab.id.startsWith(prefix + '/')) {
+                    idsToClose.push(tab.id)
+                }
+            } else {
+                if (tab.id === prefix) {
+                    idsToClose.push(tab.id)
+                }
+            }
+        }
+        for (let i = 0; i < idsToClose.length; i++) {
+            closeTab(idsToClose[i])
+        }
+    }
+
+    function handleRenameFile(workspace: string, oldPath: string, newPath: string) {
+        captureCurrentJsonEditorState()
+        if (oldPath === '') {
+            // Workspace rename: old workspace name is workspace and new workspace name is newPath.
+            const oldWs = workspace
+            const newWs = newPath
+            setTabs(function (prev) {
+                return prev.map(function (tab) {
+                    if (tab.file.workspace === oldWs) {
+                        const newTabId = makeTabId(newWs, tab.file.path)
+                        return { id: newTabId, type: tab.type, file: { workspace: newWs, path: tab.file.path }, label: tab.label }
+                    }
+                    return tab
+                })
+            })
+            setTabStates(function (prev) {
+                const next = new Map<string, State>()
+                prev.forEach(function (v, k) {
+                    const matchPrefix = oldWs + '/'
+                    if (k.startsWith(matchPrefix)) {
+                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
+                    } else {
+                        next.set(k, v)
+                    }
+                })
+                return next
+            })
+            setJsonTabStates(function (prev) {
+                const next = new Map<string, JsonTabState>()
+                prev.forEach(function (v, k) {
+                    const matchPrefix = oldWs + '/'
+                    if (k.startsWith(matchPrefix)) {
+                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
+                    } else {
+                        next.set(k, v)
+                    }
+                })
+                return next
+            })
+            setSavedTemplates(function (prev) {
+                const next = new Map<string, ReportTemplate>()
+                prev.forEach(function (v, k) {
+                    const matchPrefix = oldWs + '/'
+                    if (k.startsWith(matchPrefix)) {
+                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
+                    } else {
+                        next.set(k, v)
+                    }
+                })
+                return next
+            })
+            setTemplateVersionSelections(function (prev) {
+                const next = new Map<string, TemplateVersionSelection>()
+                prev.forEach(function (v, k) {
+                    const matchPrefix = oldWs + '/'
+                    if (k.startsWith(matchPrefix)) {
+                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
+                    } else {
+                        next.set(k, v)
+                    }
+                })
+                return next
+            })
+            setEditorStates(function (prev) {
+                const next = new Map<string, EditorState>()
+                prev.forEach(function (v, k) {
+                    const matchPrefix = oldWs + '/'
+                    if (k.startsWith(matchPrefix)) {
+                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
+                    } else {
+                        next.set(k, v)
+                    }
+                })
+                return next
+            })
+            // Update activeTabId.
+            if (activeTabIdRef.current !== null && activeTabIdRef.current.startsWith(oldWs + '/')) {
+                setActiveTabId(newWs + '/' + activeTabIdRef.current.substring(oldWs.length + 1))
+            }
+        } else {
+            // Entry rename: update direct matches and paths under renamed directories.
+            const oldTabIdPrefix = makeTabId(workspace, oldPath)
+            const newTabIdPrefix = makeTabId(workspace, newPath)
+            setTabs(function (prev) {
+                return prev.map(function (tab) {
+                    if (tab.file.workspace !== workspace) return tab
+                    if (tab.id === oldTabIdPrefix) {
+                        // Direct match.
+                        const newLabel = newPath.indexOf('/') !== -1
+                            ? newPath.substring(newPath.lastIndexOf('/') + 1)
+                            : newPath
+                        return { id: newTabIdPrefix, type: tab.type, file: { workspace: workspace, path: newPath }, label: newLabel }
+                    }
+                    if (tab.id.startsWith(oldTabIdPrefix + '/')) {
+                        // Under a directory.
+                        const suffix = tab.id.substring(oldTabIdPrefix.length)
+                        const newFilePath = newPath + suffix
+                        const newLabel = newFilePath.indexOf('/') !== -1
+                            ? newFilePath.substring(newFilePath.lastIndexOf('/') + 1)
+                            : newFilePath
+                        return { id: newTabIdPrefix + suffix, type: tab.type, file: { workspace: workspace, path: newFilePath }, label: newLabel }
+                    }
+                    return tab
+                })
+            })
+            // Update keys in tabStates, jsonTabStates, and editorStates.
+            function remapKeys<T>(map: Map<string, T>): Map<string, T> {
+                const next = new Map<string, T>()
+                map.forEach(function (v, k) {
+                    if (k === oldTabIdPrefix) {
+                        next.set(newTabIdPrefix, v)
+                    } else if (k.startsWith(oldTabIdPrefix + '/')) {
+                        next.set(newTabIdPrefix + k.substring(oldTabIdPrefix.length), v)
+                    } else {
+                        next.set(k, v)
+                    }
+                })
+                return next
+            }
+            setTabStates(function (prev) { return remapKeys(prev) })
+            setJsonTabStates(function (prev) { return remapKeys(prev) })
+            setSavedTemplates(function (prev) { return remapKeys(prev) })
+            setTemplateVersionSelections(function (prev) { return remapKeys(prev) })
+            setEditorStates(function (prev) { return remapKeys(prev) })
+            // Update activeTabId.
+            const currentActiveId = activeTabIdRef.current
+            if (currentActiveId !== null) {
+                if (currentActiveId === oldTabIdPrefix) {
+                    setActiveTabId(newTabIdPrefix)
+                } else if (currentActiveId.startsWith(oldTabIdPrefix + '/')) {
+                    setActiveTabId(newTabIdPrefix + currentActiveId.substring(oldTabIdPrefix.length))
+                }
+            }
+        }
+    }
 
     function showActivityToast(severity: 'info' | 'warn', via: 'mcp' | 'editor', detail: string): void {
         if (toastRef.current !== null) {
@@ -879,14 +1152,14 @@ export default function Form() {
             const sequence = nextActivityReloadSequence(tabId)
             if (event.action === 'draft') {
                 if (event.draftKind === 'report' && tab.type === 'report') {
-                    applyReportDraftToTab(tabId, JSON.parse(event.content) as ReportTemplate)
+                    applyReportDraftToTab(tabId, parseTemplateJson(event.content) as ReportTemplate)
                 } else if (event.draftKind === 'json' && tab.type === 'json') {
                     resetJsonTabToContent(tabId, event.content, false)
                 }
                 showActivityToast('info', event.via, activityMessage(ui.updatedReloaded, label, editor))
                 return
             }
-            if (event.via !== 'mcp' && isTabDirty(tab)) {
+            if (event.via !== 'mcp' && isTabDirtyLive(tab)) {
                 showActivityToast('warn', event.via, activityMessage(ui.updatedUnsavedNotReloaded, label, editor))
                 return
             }
@@ -925,7 +1198,6 @@ export default function Form() {
     const loadingFontsRef = useRef<Set<string>>(new Set())
     // References the latest fontRegistry value via a ref (avoids useEffect dependency)
     const fontRegistryRef = useRef(fontRegistry)
-    fontRegistryRef.current = fontRegistry
 
     // Math font map (font family name → Font)
     const mathFonts: Record<string, Font> = useMemo(() => {
@@ -1001,13 +1273,21 @@ export default function Form() {
         return resolveSupportedLanguage(seg)
     }
 
-    useEffect(function () {
-        if (activeTab === null || activeTab.type !== 'report') {
+    const activeReportTabKey = activeTab !== null && activeTab.type === 'report'
+        ? activeTab.id + '\n' + activeTab.file.workspace + '\n' + activeTab.file.path
+        : ''
+    const [prevReportTabKey, setPrevReportTabKey] = useState(activeReportTabKey)
+    if (activeReportTabKey !== prevReportTabKey) {
+        setPrevReportTabKey(activeReportTabKey)
+        if (activeReportTabKey === '') {
             setTemplateTags([])
-            return
         }
+    }
+
+    useEffect(function () {
+        if (activeTab === null || activeTab.type !== 'report') return
         refreshTemplateTags(activeTab.file.workspace, activeTab.file.path)
-    }, [activeTab?.id, activeTab?.type, activeTab?.file.workspace, activeTab?.file.path])
+    }, [activeTab])
 
     // Dynamically load fonts referenced by elements in the template
     useEffect(() => {
@@ -1033,11 +1313,15 @@ export default function Form() {
 
     // Keyboard shortcuts read state through refs to avoid re-registering listeners.
     const stateRef = useRef(activeState)
-    stateRef.current = activeState
     const activeTabTypeRef = useRef(activeTabType)
-    activeTabTypeRef.current = activeTabType
     const handleSaveRef = useRef(handleSave)
-    handleSaveRef.current = handleSave
+    useLayoutEffect(function () {
+        fontListRef.current = fontList
+        fontRegistryRef.current = fontRegistry
+        stateRef.current = activeState
+        activeTabTypeRef.current = activeTabType
+        handleSaveRef.current = handleSave
+    })
     useEffect(() => {
         function handleKeyDown(e: KeyboardEvent) {
             const mod = e.metaKey || e.ctrlKey
@@ -1095,7 +1379,7 @@ export default function Form() {
                         if (el !== undefined) elements.push(el)
                     }
                     if (elements.length > 0) {
-                        const data = JSON.stringify({ tsreportElements: elements, bandId: s.selectedBandId })
+                        const data = stringifyTemplateJson({ tsreportElements: elements, bandId: s.selectedBandId })
                         navigator.clipboard.writeText(data)
                     }
                 }
@@ -1116,7 +1400,7 @@ export default function Form() {
                         if (el !== undefined) elements.push(el)
                     }
                     if (elements.length > 0) {
-                        const data = JSON.stringify({ tsreportElements: elements, bandId: s.selectedBandId })
+                        const data = stringifyTemplateJson({ tsreportElements: elements, bandId: s.selectedBandId })
                         navigator.clipboard.writeText(data)
                         if (s.selectedElementIds.length === 1) {
                             Action.deleteElement(dispatch, s.selectedElementIds[0], s.selectedBandId)
@@ -1135,7 +1419,7 @@ export default function Form() {
                 e.preventDefault()
                 navigator.clipboard.readText().then(function (text) {
                     try {
-                        const data = JSON.parse(text)
+                        const data = parseTemplateJson(text) as { tsreportElements?: unknown, bandId?: string }
                         if (data.tsreportElements === undefined || !Array.isArray(data.tsreportElements)) return
                         const elements: TemplateElement[] = data.tsreportElements
                         // Paste target band: currently selected band, or the clipboard band when none is selected.
@@ -1256,77 +1540,6 @@ export default function Form() {
         })
     }
 
-    function resetReportTabToTemplate(tabId: string, template: ReportTemplate, version: TemplateVersionSelection): void {
-        const normalizedTemplate = normalizeTemplate(template)
-        setTabStates(function (prev) {
-            const current = prev.get(tabId)
-            if (current === undefined) return prev
-            const next = new Map(prev)
-            next.set(tabId, {
-                ...current,
-                template: normalizedTemplate,
-                selectedElementIds: [],
-                selectedBandId: null,
-                editingElementId: null,
-                elementIdCounter: computeElementIdCounter(normalizedTemplate),
-                history: { ...current.history, past: [], future: [], baseSnapshot: null, textInputActive: false }
-            })
-            return next
-        })
-        setSavedTemplates(function (prev) { return new Map(prev).set(tabId, normalizedTemplate) })
-        setTemplateVersionSelections(function (prev) { return new Map(prev).set(tabId, version) })
-    }
-
-    function applyReportDraftToTab(tabId: string, template: ReportTemplate): void {
-        const normalizedTemplate = normalizeTemplate(template)
-        setTabStates(function (prev) {
-            const current = prev.get(tabId)
-            if (current === undefined) return prev
-            const next = new Map(prev)
-            next.set(tabId, {
-                ...current,
-                template: normalizedTemplate,
-                selectedElementIds: [],
-                selectedBandId: null,
-                editingElementId: null,
-                elementIdCounter: computeElementIdCounter(normalizedTemplate),
-                history: { ...current.history, past: [], future: [], baseSnapshot: null, textInputActive: false }
-            })
-            return next
-        })
-    }
-
-    function resetJsonTabToContent(tabId: string, content: string, saved: boolean): void {
-        const current = jsonTabStatesRef.current.get(tabId)
-        if (current === undefined) return
-        const editorState = EditorState.create({
-            doc: content,
-            extensions: createJsonEditorExtensions(function (newContent: string) {
-                handleJsonContentChange(tabId, newContent)
-            })
-        })
-        editorStatesRef.current.set(tabId, editorState)
-        if (activeTabIdRef.current === tabId && jsonViewRef.current !== null) {
-            jsonViewRef.current.setState(editorState)
-        }
-        setJsonTabStates(function (prev) {
-            const state = prev.get(tabId)
-            if (state === undefined) return prev
-            const next = new Map(prev)
-            next.set(tabId, {
-                originalContent: saved ? content : state.originalContent,
-                content
-            })
-            return next
-        })
-    }
-
-    function nextActivityReloadSequence(tabId: string): number {
-        const sequence = (activityReloadSeqRef.current.get(tabId) ?? 0) + 1
-        activityReloadSeqRef.current.set(tabId, sequence)
-        return sequence
-    }
-
     function handleSelectCurrentVersion() {
         if (activeTab === null || activeTab.type !== 'report' || activeTabId === null) return
         if (activeTemplateVersion.kind === 'current') return
@@ -1343,167 +1556,6 @@ export default function Form() {
         Action.loadTemplateTag(activeTab.file.workspace, activeTab.file.path, tag).then(function (result) {
             resetReportTabToTemplate(tabId, result.template, { kind: 'tag', tag: result.tag })
         })
-    }
-
-    // Update tabs when files are renamed.
-    // For workspace renames, oldPath is empty, workspace is the old name, and newPath is the new name.
-    // For entry renames, workspace is fixed and oldPath/newPath are file paths.
-    function handleDeleteFile(workspace: string, filePath: string, isDirectory: boolean) {
-        const prefix = makeTabId(workspace, filePath)
-        // Collect target tab IDs.
-        const idsToClose: string[] = []
-        const currentTabs = tabsRef.current
-        for (let i = 0; i < currentTabs.length; i++) {
-            const tab = currentTabs[i]
-            if (tab.file.workspace !== workspace) continue
-            if (isDirectory) {
-                if (tab.id === prefix || tab.id.startsWith(prefix + '/')) {
-                    idsToClose.push(tab.id)
-                }
-            } else {
-                if (tab.id === prefix) {
-                    idsToClose.push(tab.id)
-                }
-            }
-        }
-        for (let i = 0; i < idsToClose.length; i++) {
-            closeTab(idsToClose[i])
-        }
-    }
-
-    function handleRenameFile(workspace: string, oldPath: string, newPath: string) {
-        captureCurrentJsonEditorState()
-        if (oldPath === '') {
-            // Workspace rename: old workspace name is workspace and new workspace name is newPath.
-            const oldWs = workspace
-            const newWs = newPath
-            setTabs(function (prev) {
-                return prev.map(function (tab) {
-                    if (tab.file.workspace === oldWs) {
-                        const newTabId = makeTabId(newWs, tab.file.path)
-                        return { id: newTabId, type: tab.type, file: { workspace: newWs, path: tab.file.path }, label: tab.label }
-                    }
-                    return tab
-                })
-            })
-            setTabStates(function (prev) {
-                const next = new Map<string, State>()
-                prev.forEach(function (v, k) {
-                    const matchPrefix = oldWs + '/'
-                    if (k.startsWith(matchPrefix)) {
-                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
-                    } else {
-                        next.set(k, v)
-                    }
-                })
-                return next
-            })
-            setJsonTabStates(function (prev) {
-                const next = new Map<string, JsonTabState>()
-                prev.forEach(function (v, k) {
-                    const matchPrefix = oldWs + '/'
-                    if (k.startsWith(matchPrefix)) {
-                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
-                    } else {
-                        next.set(k, v)
-                    }
-                })
-                return next
-            })
-            setSavedTemplates(function (prev) {
-                const next = new Map<string, ReportTemplate>()
-                prev.forEach(function (v, k) {
-                    const matchPrefix = oldWs + '/'
-                    if (k.startsWith(matchPrefix)) {
-                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
-                    } else {
-                        next.set(k, v)
-                    }
-                })
-                return next
-            })
-            setTemplateVersionSelections(function (prev) {
-                const next = new Map<string, TemplateVersionSelection>()
-                prev.forEach(function (v, k) {
-                    const matchPrefix = oldWs + '/'
-                    if (k.startsWith(matchPrefix)) {
-                        next.set(newWs + '/' + k.substring(matchPrefix.length), v)
-                    } else {
-                        next.set(k, v)
-                    }
-                })
-                return next
-            })
-            // Update editorStatesRef as well.
-            const oldEditorStates = new Map(editorStatesRef.current)
-            editorStatesRef.current.clear()
-            oldEditorStates.forEach(function (v, k) {
-                const matchPrefix = oldWs + '/'
-                if (k.startsWith(matchPrefix)) {
-                    editorStatesRef.current.set(newWs + '/' + k.substring(matchPrefix.length), v)
-                } else {
-                    editorStatesRef.current.set(k, v)
-                }
-            })
-            // Update activeTabId.
-            if (activeTabIdRef.current !== null && activeTabIdRef.current.startsWith(oldWs + '/')) {
-                setActiveTabId(newWs + '/' + activeTabIdRef.current.substring(oldWs.length + 1))
-            }
-        } else {
-            // Entry rename: update direct matches and paths under renamed directories.
-            const oldTabIdPrefix = makeTabId(workspace, oldPath)
-            const newTabIdPrefix = makeTabId(workspace, newPath)
-            setTabs(function (prev) {
-                return prev.map(function (tab) {
-                    if (tab.file.workspace !== workspace) return tab
-                    if (tab.id === oldTabIdPrefix) {
-                        // Direct match.
-                        const newLabel = newPath.indexOf('/') !== -1
-                            ? newPath.substring(newPath.lastIndexOf('/') + 1)
-                            : newPath
-                        return { id: newTabIdPrefix, type: tab.type, file: { workspace: workspace, path: newPath }, label: newLabel }
-                    }
-                    if (tab.id.startsWith(oldTabIdPrefix + '/')) {
-                        // Under a directory.
-                        const suffix = tab.id.substring(oldTabIdPrefix.length)
-                        const newFilePath = newPath + suffix
-                        const newLabel = newFilePath.indexOf('/') !== -1
-                            ? newFilePath.substring(newFilePath.lastIndexOf('/') + 1)
-                            : newFilePath
-                        return { id: newTabIdPrefix + suffix, type: tab.type, file: { workspace: workspace, path: newFilePath }, label: newLabel }
-                    }
-                    return tab
-                })
-            })
-            // Update keys in tabStates, jsonTabStates, and editorStatesRef.
-            function remapKeys<T>(map: Map<string, T>): Map<string, T> {
-                const next = new Map<string, T>()
-                map.forEach(function (v, k) {
-                    if (k === oldTabIdPrefix) {
-                        next.set(newTabIdPrefix, v)
-                    } else if (k.startsWith(oldTabIdPrefix + '/')) {
-                        next.set(newTabIdPrefix + k.substring(oldTabIdPrefix.length), v)
-                    } else {
-                        next.set(k, v)
-                    }
-                })
-                return next
-            }
-            setTabStates(function (prev) { return remapKeys(prev) })
-            setJsonTabStates(function (prev) { return remapKeys(prev) })
-            setSavedTemplates(function (prev) { return remapKeys(prev) })
-            setTemplateVersionSelections(function (prev) { return remapKeys(prev) })
-            editorStatesRef.current = remapKeys(editorStatesRef.current)
-            // Update activeTabId.
-            const currentActiveId = activeTabIdRef.current
-            if (currentActiveId !== null) {
-                if (currentActiveId === oldTabIdPrefix) {
-                    setActiveTabId(newTabIdPrefix)
-                } else if (currentActiveId.startsWith(oldTabIdPrefix + '/')) {
-                    setActiveTabId(newTabIdPrefix + currentActiveId.substring(oldTabIdPrefix.length))
-                }
-            }
-        }
     }
 
     function handlePromptNeeded() {
@@ -1715,10 +1767,6 @@ export default function Form() {
         })
     }
 
-    function refreshTemplateTags(workspace: string, templatePath: string): void {
-        Action.getTemplateTags(workspace, templatePath).then(setTemplateTags)
-    }
-
     const isTemplateLoaded = activeState !== null
     const currentFile = activeTab !== null ? activeTab.file : null
     const hasAnyTab = tabs.length > 0
@@ -1727,7 +1775,7 @@ export default function Form() {
         : { kind: 'current' }
 
     // Get the JSON tab EditorState.
-    const activeEditorState = activeTabId !== null ? editorStatesRef.current.get(activeTabId) ?? null : null
+    const activeEditorState = activeTabId !== null ? editorStates.get(activeTabId) ?? null : null
 
     // Check whether the JSON tab is dirty.
     const isJsonDirty = activeJsonState !== null && activeJsonState.content !== activeJsonState.originalContent
@@ -1744,20 +1792,6 @@ export default function Form() {
             effects: EditorView.scrollIntoView(offset, { y: 'center' })
         })
         view.focus()
-    }
-
-    // Check whether the tab is dirty. Reads through the fresh-state refs so
-    // the check is also valid inside long-lived event handlers.
-    function isTabDirty(tab: TabEntry): boolean {
-        if (tab.type === 'report') {
-            const saved = savedTemplatesRef.current.get(tab.id)
-            const current = tabStatesRef.current.get(tab.id)
-            if (saved === undefined || current === undefined) return false
-            return current.template !== saved
-        }
-        const jsonState = jsonTabStatesRef.current.get(tab.id)
-        if (jsonState === undefined) return false
-        return jsonState.content !== jsonState.originalContent
     }
 
     // Render the tab bar shared by all layouts.

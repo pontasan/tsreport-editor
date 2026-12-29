@@ -68,6 +68,7 @@ export default function PdfImportDialog(props: Props) {
     const [importing, setImporting] = useState(false)
     const [progress, setProgress] = useState<PdfImportProgress | null>(null)
     const [dragOver, setDragOver] = useState(false)
+    const [prevVisible, setPrevVisible] = useState(visible)
     const fileInputRef = useRef<HTMLInputElement>(null)
     const workerRef = useRef<Worker | null>(null)
     const workerRequestIdRef = useRef(0)
@@ -76,29 +77,40 @@ export default function PdfImportDialog(props: Props) {
         reject: (error: Error) => void,
     }>>(new Map())
 
-    useEffect(function () {
-        if (!visible) {
-            disposePdfWorker()
-            return
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
+        if (visible) {
+            setFile(null)
+            setPageCount(0)
+            setSelectedPage(0)
+            setImportedPage(null)
+            setFontRows([])
+            setStep('select')
+            setDestination('draft')
+            setSizeMode('pdf')
+            setRegions([])
+            setMode('none')
+            setSlicePoints([])
+            setSelectedPointId(null)
+            setDisabledPieces(new Set())
+            setCompleted(false)
+            setImporting(false)
+            setProgress(null)
+            setDragOver(false)
         }
-        setFile(null)
+    }
+
+    function disposePdfWorker(): void {
+        const worker = workerRef.current
+        if (worker !== null) {
+            worker.terminate()
+            workerRef.current = null
+        }
+        workerPendingRef.current.clear()
+    }
+
+    useEffect(function () {
         disposePdfWorker()
-        setPageCount(0)
-        setSelectedPage(0)
-        setImportedPage(null)
-        setFontRows([])
-        setStep('select')
-        setDestination('draft')
-        setSizeMode('pdf')
-        setRegions([])
-        setMode('none')
-        setSlicePoints([])
-        setSelectedPointId(null)
-        setDisabledPieces(new Set())
-        setCompleted(false)
-        setImporting(false)
-        setProgress(null)
-        setDragOver(false)
     }, [visible])
 
     useEffect(function () {
@@ -222,15 +234,6 @@ export default function PdfImportDialog(props: Props) {
 
     function rejectAllWorkerRequests(error: Error): void {
         for (const pending of workerPendingRef.current.values()) pending.reject(error)
-        workerPendingRef.current.clear()
-    }
-
-    function disposePdfWorker(): void {
-        const worker = workerRef.current
-        if (worker !== null) {
-            worker.terminate()
-            workerRef.current = null
-        }
         workerPendingRef.current.clear()
     }
 
@@ -501,29 +504,6 @@ export default function PdfImportDialog(props: Props) {
         )
     }
 
-    function renderPageStep() {
-        if (pageCount <= 1) return null
-        return (
-            <div>
-                <div className={styles.stepHeader}>{ui.pageSelection}</div>
-                <div className={styles.pageGrid}>
-                    {pageNumbers.map(function (pageIndex) {
-                        return (
-                            <button
-                                key={pageIndex}
-                                type="button"
-                                className={styles.pageButton + (selectedPage === pageIndex ? ' ' + styles.pageButtonSelected : '')}
-                                onClick={function () { selectPage(pageIndex) }}
-                            >
-                                {pageIndex + 1}
-                            </button>
-                        )
-                    })}
-                </div>
-            </div>
-        )
-    }
-
     function renderDestinationStep() {
         if (importedPage === null) return null
         return (
@@ -752,7 +732,25 @@ export default function PdfImportDialog(props: Props) {
                 <div className={importedPage !== null ? styles.columns : styles.content}>
                     <div className={styles.content}>
                         {step === 'select' && renderFileStep()}
-                        {step === 'select' && renderPageStep()}
+                        {step === 'select' && pageCount > 1 && (
+                            <div>
+                                <div className={styles.stepHeader}>{ui.pageSelection}</div>
+                                <div className={styles.pageGrid}>
+                                    {pageNumbers.map(function (pageIndex) {
+                                        return (
+                                            <button
+                                                key={pageIndex}
+                                                type="button"
+                                                className={styles.pageButton + (selectedPage === pageIndex ? ' ' + styles.pageButtonSelected : '')}
+                                                onClick={function () { selectPage(pageIndex) }}
+                                            >
+                                                {pageIndex + 1}
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+                            </div>
+                        )}
                         {step === 'edit' && renderDestinationStep()}
                         {step === 'edit' && renderSizeModeStep()}
                         {step === 'edit' && renderFontStep()}

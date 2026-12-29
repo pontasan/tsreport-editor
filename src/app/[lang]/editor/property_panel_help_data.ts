@@ -783,7 +783,7 @@ export const FIELD_HELP: Record<string, FieldHelpEntry> = {
     },
     'image.scaleMode': {
         label: 'スケールモード',
-        description: '画像のスケーリング方式。クリップ: 元サイズで表示し、はみ出し部分を切り取る。フレームに合わせる: 要素サイズに合わせて伸縮（比率無視）。比率を維持: 要素内に収まる最大サイズで比率を維持。実寸: 元のピクセルサイズで表示。',
+        description: '画像のスケーリング方式。クリップ: 元サイズで表示し、はみ出し部分を切り取る。フレームに合わせる: 要素サイズに合わせて伸縮（比率無視）。比率を維持: 要素内に収まる最大サイズで比率を維持。カバー: 比率を維持して要素全体を覆い、はみ出し部分を切り取る。実寸: 元のピクセルサイズで表示。',
     },
     'image.hAlign': {
         label: '画像水平配置',
@@ -991,5 +991,59 @@ export const FIELD_HELP: Record<string, FieldHelpEntry> = {
         description: 'クロス集計に使用するデータソースを指定する式。',
         references: EXPRESSION_REFERENCES,
         examples: ['field.salesData', 'param.crosstabData'],
+    },
+    'report.layoutMode': {
+        label: 'レイアウトモード',
+        description: '「自動組版」を選択すると、配下のサブレポート・段落・表を含む帳票全体で自動改ページ・改段組版（layoutMode: "flow"）を有効にする。既定は「標準」。',
+    },
+    'report.reflowMaxPasses': {
+        label: '再組版パス上限',
+        description: '自動組版時に段落内の {{pages}} や {{page:アンカー名}} を総ページ数・参照先ページ番号で解決しながら再組版する最大反復回数（例: 12）。空欄の場合は再組版を行わない。',
+    },
+    'band.keepWithNext': {
+        label: '次バンドと同一列維持',
+        description: '自動組版時、この明細バンドと直後の明細バンドが同じ列（段）に収まる場合に分割せずまとめて配置する。',
+    },
+    'flow.orphans': {
+        label: '孤立行',
+        description: '自動組版で段落が改段・改ページで分割される際、分割前に最低限残す行数（正の整数、既定2）。',
+    },
+    'flow.widows': {
+        label: '寡婦行',
+        description: '自動組版で段落が改段・改ページで分割される際、分割後に最低限送る行数（正の整数、既定2）。',
+    },
+    'flow.japanese': {
+        label: '和文組版',
+        description: '和欧間の四分アキや全角括弧・中点・句読点間のアキ調整を行う和文組版規則を有効にする。',
+    },
+    'flow.hangingPunctuation': {
+        label: '句読点ぶら下げ',
+        description: '行末の「、」「。」を行外へぶら下げ配置できるようにする。',
+    },
+    'text.tabStops': {
+        label: 'タブ位置',
+        description: 'インデント後の行頭からのタブ停止位置（pt）と揃え方向（左・中央・右・小数点揃え）。小数点揃えでは基準とする1文字（既定「.」）を指定できる。',
+    },
+    'image.sourceRect': {
+        label: '切り抜き領域',
+        description: '回転前の元画像の左上を (0, 0)、右下を (1, 1) とする正規化座標で表示対象の部分領域を切り抜く。幅と高さは正の数。',
+    },
+    'table.autoWidth': {
+        label: '列幅自動調整',
+        description: 'フォント実測に基づいて列の内容幅に合わせ、各列の最小幅・最大幅制約の下で列幅を自動配分する。',
+    },
+    'table.dataSourceExpression': {
+        label: 'データソース式',
+        description: 'テーブル明細行のデータ配列を親行から取得する式。省略時は帳票本体の rows を参照する。',
+        references: EXPRESSION_REFERENCES,
+        examples: ['field.items', 'param.tableRows'],
+    },
+    'table.column.minWidth': {
+        label: '最小幅',
+        description: '列幅自動調整時などに保証するこの列の最小幅（pt）。',
+    },
+    'table.column.maxWidth': {
+        label: '最大幅',
+        description: '列幅自動調整時などに制限するこの列の最大幅（pt）。',
     },
 }

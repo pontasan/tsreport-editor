@@ -62,7 +62,7 @@ export const UI_MESSAGE_IDS = [
     'centerX', 'centerY', 'radius', 'strokeColor', 'strokeWidth', 'lineCap', 'lineJoin',
     'flat', 'round', 'square', 'miter', 'bevel', 'dashPreset', 'solidLine', 'dashedLine',
     'dottedLine', 'dashDotLine', 'dashArray', 'anchorCount', 'finishEditing', 'editPath',
-    'closedPath', 'scaleMode', 'clip', 'fillFrame', 'retainShape', 'realSize',
+    'closedPath', 'scaleMode', 'clip', 'fillFrame', 'retainShape', 'cover', 'realSize',
     'lazyLoading', 'retainAspectRatio', 'hyperlink', 'svgContent', 'barcodeType', 'dataExpression',
     'showText', 'errorCorrectionLevel', 'fieldName', 'initialValueExpression',
     'initialCheckExpression', 'selectedValue', 'onValue', 'caption', 'urlAction', 'options',
@@ -102,6 +102,10 @@ export const UI_MESSAGE_IDS = [
     'newName', 'downloadAsZip', 'downloadFile', 'sharedBy', 'removeSharedQuestion',
     'path', 'crosstab', 'addRow', 'insertRowAbove', 'insertRowBelow', 'deleteRow',
     'insertColumnLeft', 'insertColumnRight', 'deleteColumn',
+    'layoutMode', 'standardLayout', 'flowLayout', 'reflowMaxPasses', 'keepWithNext',
+    'paragraphControl', 'orphanLines', 'widowLines', 'japaneseTypography', 'hangingPunctuation',
+    'tabStops', 'addTabStop', 'decimalAlign', 'alignOnChar', 'sourceRectCrop',
+    'tableSettings', 'tableAutoWidth', 'minColumnWidth', 'maxColumnWidth',
 ] as const
 
 export const UI_SOURCE_MESSAGE_IDS: Readonly<Record<string, UiMessageId>> = {
@@ -162,7 +166,7 @@ export const UI_SOURCE_MESSAGE_IDS: Readonly<Record<string, UiMessageId>> = {
     '点線': 'dottedLine', '一点鎖線': 'dashDotLine', '破線配列': 'dashArray',
     'アンカー数': 'anchorCount', '編集を終了': 'finishEditing', 'パスを編集': 'editPath',
     '閉じたパス': 'closedPath', 'スケールモード': 'scaleMode', 'クリップ': 'clip',
-    'フレームに合わせる': 'fillFrame', '比率を維持': 'retainShape', '実寸': 'realSize',
+    'フレームに合わせる': 'fillFrame', '比率を維持': 'retainShape', 'カバー': 'cover', '実寸': 'realSize',
     '遅延読み込み': 'lazyLoading', 'アスペクト比を維持': 'retainAspectRatio', 'ハイパーリンク': 'hyperlink',
     'SVGコンテンツ': 'svgContent', 'バーコードタイプ': 'barcodeType', 'データ式': 'dataExpression',
     'テキスト表示': 'showText', '誤り訂正レベル': 'errorCorrectionLevel', 'フィールド名': 'fieldName',
@@ -251,6 +255,13 @@ export const UI_SOURCE_MESSAGE_IDS: Readonly<Record<string, UiMessageId>> = {
     '列グループのフィールド': 'columnGroups', 'メジャーのフィールド': 'measures',
     '集計方法': 'mode', '表示パターン': 'pattern', 'クロス集計枠線色': 'strokeColor',
     'クロス集計枠線幅': 'strokeWidth', 'データソース式（クロス集計）': 'dataSourceExpression',
+    'レイアウトモード': 'layoutMode', '標準': 'standardLayout', '自動組版': 'flowLayout',
+    '再組版パス上限': 'reflowMaxPasses', '次バンドと同一列維持': 'keepWithNext',
+    '段落制御': 'paragraphControl', '孤立行': 'orphanLines', '寡婦行': 'widowLines',
+    '和文組版': 'japaneseTypography', '句読点ぶら下げ': 'hangingPunctuation',
+    'タブ位置': 'tabStops', '＋ タブ位置を追加': 'addTabStop', '小数点揃え': 'decimalAlign',
+    '揃え文字': 'alignOnChar', '切り抜き領域': 'sourceRectCrop', 'テーブル設定': 'tableSettings',
+    '列幅自動調整': 'tableAutoWidth', '最小幅': 'minColumnWidth', '最大幅': 'maxColumnWidth',
 }
 
 export type UiMessageId = typeof UI_MESSAGE_IDS[number]

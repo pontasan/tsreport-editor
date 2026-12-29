@@ -28,10 +28,17 @@ export default function ApiClientDialog(props: Props) {
     const [newClientScopes, setNewClientScopes] = useState('report:print report:status report:download report:preview')
     const [grantPath, setGrantPath] = useState('')
     const [showDeleted, setShowDeleted] = useState(false)
+    const [prevVisible, setPrevVisible] = useState(visible)
+
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
+        if (visible) {
+            setShowDeleted(false)
+        }
+    }
 
     useEffect(function () {
         if (!visible) return
-        setShowDeleted(false)
         Action.getMyWorkspaceKey().then(setOwnWorkspaceKey)
         Action.getOAuthClients().then(function (clients) {
             setOAuthClients(clients)
@@ -43,9 +50,7 @@ export default function ApiClientDialog(props: Props) {
                 setAccessGrants([])
             }
         })
-        /* eslint-disable */
     }, [visible])
-    /* eslint-enable */
 
     // Deactivated clients are hidden unless the show-deleted toggle is on.
     function visibleClients(): OAuthClientInfo[] {

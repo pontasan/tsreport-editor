@@ -7,7 +7,7 @@
 // per-channel numeric fields (plus the spot name) in the print modes.
 // Values commit live while dragging.
 
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useRef, useState, type PointerEvent } from 'react'
 import { CmnInputText } from '@/lib/client/components/input/cmn-input-text'
 import { NumberUtils } from '@/lib/common/utils/number_utils'
 import {
@@ -37,11 +37,13 @@ export function ColorPickerPanel({ mode, value, onChange }: ColorPickerPanelProp
     const fieldRef = useRef<HTMLDivElement>(null)
 
     const displayHex = displayHexOf(value)
-    useEffect(() => {
-        setHsv(function (current) {
-            return hsvToHex(current.h, current.s, current.v) === displayHex ? current : hexToHsv(displayHex)
-        })
-    }, [displayHex])
+    const [prevDisplayHex, setPrevDisplayHex] = useState(displayHex)
+    if (displayHex !== prevDisplayHex) {
+        setPrevDisplayHex(displayHex)
+        if (hsvToHex(hsv.h, hsv.s, hsv.v) !== displayHex) {
+            setHsv(hexToHsv(displayHex))
+        }
+    }
 
     const commitCmyk = function (comps: [number, number, number, number]): void {
         if (mode === 'spot') onChange(formatSpotColor(spotNameOf(value), comps[0], comps[1], comps[2], comps[3]))

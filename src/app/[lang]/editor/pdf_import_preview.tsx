@@ -5,7 +5,7 @@
 // band region assignment (toggle bands, drag the boundaries) and the image
 // slice tool (shared SliceOverlay component).
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
     CanvasBackend, createReport, renderPage, SvgBackend,
     type Font, type ImportedPage, type RenderPage, type ReportTemplate as CoreTemplate, type TextMeasurer,
@@ -201,10 +201,8 @@ export default function PdfImportPreview(props: PreviewProps) {
     const fitRef = useRef<HTMLDivElement>(null)
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const dragRef = useRef<{ boundaryIndex: number, startY: number, startRegions: PdfImportRegionState[] } | null>(null)
-    const regionsRef = useRef(regions)
-    regionsRef.current = regions
     const [fitSize, setFitSize] = useState<{ width: number, height: number } | null>(null)
-    const [previewPainted, setPreviewPainted] = useState(false)
+    const [paintedTicket, setPaintedTicket] = useState<object | null>(null)
     const [imageDecodeTick, setImageDecodeTick] = useState(0)
 
     // Track the available pane size so the page preview always fills the
@@ -237,21 +235,24 @@ export default function PdfImportPreview(props: PreviewProps) {
         ? Math.min(380 / placement.pageWidth, 460 / placement.pageHeight)
         : Math.min((fitSize.width - PANE_CHROME_PX) / placement.pageWidth, (fitSize.height - PANE_CHROME_PX) / placement.pageHeight)
     const scale = paneScale * placement.contentScale
+    const renderTicket = useMemo(function () {
+        return { page, fontRegistry, defaultFontId, scale, imageDecodeTick }
+    }, [page, fontRegistry, defaultFontId, scale, imageDecodeTick])
+    const previewPainted = paintedTicket === renderTicket
 
     useEffect(function () {
-        setPreviewPainted(false)
         const timer = window.setTimeout(function () {
             const canvas = canvasRef.current
             if (canvas === null) return
             renderImportedPageToCanvas(canvas, page, fontRegistry, defaultFontId, scale, function () {
                 setImageDecodeTick(function (tick) { return tick + 1 })
             })
-            setPreviewPainted(true)
+            setPaintedTicket(renderTicket)
         }, 0)
         return function () {
             window.clearTimeout(timer)
         }
-    }, [page, fontRegistry, defaultFontId, scale, imageDecodeTick])
+    }, [page, fontRegistry, defaultFontId, scale, imageDecodeTick, renderTicket])
 
     function handleBoundaryMouseDown(boundaryIndex: number, e: React.MouseEvent): void {
         if (regions === null || onRegionsChange === undefined) return

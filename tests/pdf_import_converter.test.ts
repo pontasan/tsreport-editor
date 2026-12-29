@@ -10,14 +10,13 @@ import {
     scaleImportedElements,
     splitElementsIntoBandRegions,
 } from '../src/app/[lang]/editor/pdf_import_converter'
-import { createDefaultElement, normalizeTemplate } from '../src/app/[lang]/editor/reducer'
+import { createDefaultElement, createDefaultTemplate, defaultState, normalizeTemplate, reducer } from '../src/app/[lang]/editor/reducer'
 import {
     createDefaultRegionState,
     moveRegionBoundary,
     toggleRegion,
 } from '../src/app/[lang]/editor/pdf_import_preview'
 import { convertEditorTemplateToCore } from '../src/app/[lang]/editor/template_converter'
-import { createDefaultTemplate } from '../src/app/[lang]/editor/reducer'
 
 function findGroupWithOpacity(nodes: Array<{ type: string, opacity?: number, children?: unknown[] }>, opacity: number): { type: string, opacity?: number } | undefined {
     for (let i = 0; i < nodes.length; i++) {
@@ -856,5 +855,243 @@ describe('draft band conversion', () => {
         expect(bandKeys.includes('draft' as never)).toBe(false)
         const json = JSON.stringify(core.bands)
         expect(json.includes('el_1')).toBe(false)
+    })
+})
+
+describe('tsreport-core 1.1.0 PDF import properties roundtrip', () => {
+    it('preserves pdfPaint, pdfCmykJpeg, pdfSourceImage, sourceRect, cover scaleMode, and paintScope image keys', () => {
+        const cmykData = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
+        const page: ImportedPage = {
+            width: 200,
+            height: 200,
+            fonts: [],
+            styles: [],
+            images: { 'img0.png': new Uint8Array([1, 2, 3]) },
+            elements: [
+                {
+                    type: 'image',
+                    x: 10,
+                    y: 20,
+                    width: 80,
+                    height: 60,
+                    source: 'img0.png',
+                    scaleMode: 'cover',
+                    sourceRect: { x: 0.1, y: 0.2, width: 0.5, height: 0.5 },
+                    pdfPaint: [{ operator: 'q', operands: [] }],
+                    pdfCmykJpeg: { data: cmykData, previewDigest: 'sha256:cmyk' },
+                },
+                {
+                    type: 'frame',
+                    x: 0,
+                    y: 0,
+                    width: 200,
+                    height: 200,
+                    pdfForm: {
+                        bbox: [0, 0, 200, 200],
+                        matrix: [1, 0, 0, 1, 0, 0],
+                        invocationMatrix: [1, 0, 0, 1, 0, 0],
+                        paintScope: {
+                            resources: {},
+                            objects: {},
+                            images: { 'img0.png': 'sha256:img0-preview-digest' },
+                            tail: [],
+                            count: 1,
+                            digest: 'scope-digest',
+                        },
+                    },
+                    elements: [],
+                },
+            ],
+        }
+
+        const converted = convertImportedPageToEditorElements(page, 1, {})
+        const rewritten = rewriteImportedImageSources(
+            converted.elements,
+            new Map([['img0.png', 'assets/pdf_1/img0.png']]),
+        )
+
+        expect(rewritten[0]!.scaleMode).toBe('cover')
+        expect(rewritten[0]!.source).toBe('assets/pdf_1/img0.png')
+        expect(rewritten[0]!.sourceRect).toEqual({ x: 0.1, y: 0.2, width: 0.5, height: 0.5 })
+        expect(rewritten[1]!.importedPdfRenderState?.frame?.pdfForm?.paintScope?.images).toEqual({
+            'assets/pdf_1/img0.png': 'sha256:img0-preview-digest',
+        })
+
+        const template = createDefaultTemplate()
+        template.bands.find(function (band) { return band.type === 'detail' })!.elements = rewritten
+        const coreElements = convertEditorTemplateToCore(template).bands.details![0]!.elements!
+        expect(coreElements[0]).toMatchObject({
+            type: 'image',
+            source: 'assets/pdf_1/img0.png',
+            scaleMode: 'cover',
+            sourceRect: { x: 0.1, y: 0.2, width: 0.5, height: 0.5 },
+            pdfPaint: [{ operator: 'q', operands: [] }],
+            pdfCmykJpeg: { data: cmykData, previewDigest: 'sha256:cmyk' },
+        })
+        expect(coreElements[1]).toMatchObject({
+            type: 'frame',
+            pdfForm: {
+                paintScope: {
+                    images: { 'assets/pdf_1/img0.png': 'sha256:img0-preview-digest' },
+                },
+            },
+        })
+    })
+
+    it('strips unscaled pdfPaint, paintScope, and textRun when Fit-to-Page scaling is applied', () => {
+        const page: ImportedPage = {
+            width: 200,
+            height: 200,
+            fonts: [],
+            styles: [],
+            images: {},
+            elements: [{
+                type: 'frame',
+                x: 0,
+                y: 0,
+                width: 200,
+                height: 200,
+                pdfPaint: [{ operator: 'Do', operands: [] }],
+                pdfForm: {
+                    bbox: [0, 0, 200, 200],
+                    matrix: [1, 0, 0, 1, 0, 0],
+                    invocationMatrix: [1, 0, 0, 1, 0, 0],
+                    paintScope: {
+                        resources: {},
+                        objects: {},
+                        images: {},
+                        tail: [],
+                        count: 1,
+                        digest: 'scope-digest',
+                    },
+                },
+                elements: [{
+                    type: 'path',
+                    x: 20,
+                    y: 40,
+                    width: 60,
+                    height: 20,
+                    d: 'M0 0 L60 0 L60 20 Z',
+                    pdfPaint: [{ operator: 'f', operands: [] }],
+                    pdfSourceVector: {
+                        sourcePath: 'M0 0 L60 0 L60 20 Z',
+                        textRun: {
+                            font: {},
+                            matrix: [1, 0, 0, 1, 20, 40],
+                            size: 12,
+                            horizontalScale: 100,
+                            charSpacing: 0,
+                            wordSpacing: 0,
+                            rise: 0,
+                            segments: [new Uint8Array([0x41])],
+                        },
+                        definitions: [{ commands: [0, 1, 1, 3], coords: [0, 0, 60, 0, 60, 20] }],
+                        instances: [{ definitionIndex: 0, matrix: [1, 0, 0, 1, 0, 0] }],
+                    },
+                }],
+            }],
+        }
+
+        const converted = convertImportedPageToEditorElements(page, 1, {})
+        const scaled = scaleImportedElements(converted.elements, 0.5)
+        const frame = scaled[0]!
+        const child = frame.children[0]!
+
+        expect(frame.width).toBe(100)
+        expect(frame.importedPdfRenderState?.common.pdfPaint).toBeUndefined()
+        expect(frame.importedPdfRenderState?.frame?.pdfForm?.paintScope).toBeUndefined()
+        expect(child.x).toBe(10)
+        expect(child.y).toBe(20)
+        expect(child.importedPdfRenderState?.common.pdfPaint).toBeUndefined()
+        expect(child.importedPdfRenderState?.path?.pdfSourceVector?.textRun).toBeUndefined()
+        expect(child.importedPdfRenderState?.path?.pdfSourceVector?.sourcePath).toBe('M0 0 L60 0 L60 20 Z')
+        expect(child.importedPdfRenderState?.path?.pdfSourceVector?.instances[0]!.matrix).toEqual([0.5, 0, 0, 0.5, 0, 0])
+    })
+
+    it('invalidates pdfPaint and enclosing frame paintScope on UNLOCK_PDF_SOURCE_ELEMENTS and APPLY_IMAGE_SLICE', () => {
+        const page: ImportedPage = {
+            width: 100,
+            height: 100,
+            fonts: [],
+            styles: [],
+            images: {},
+            elements: [{
+                type: 'frame',
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+                pdfForm: {
+                    bbox: [0, 0, 100, 100],
+                    matrix: [1, 0, 0, 1, 0, 0],
+                    invocationMatrix: [1, 0, 0, 1, 0, 0],
+                    paintScope: {
+                        resources: {},
+                        objects: {},
+                        images: {},
+                        tail: [],
+                        count: 2,
+                        digest: 'sealed',
+                    },
+                },
+                elements: [
+                    {
+                        type: 'path',
+                        x: 10,
+                        y: 10,
+                        width: 20,
+                        height: 20,
+                        d: 'M0 0 L20 0 L20 20 Z',
+                        pdfPaint: [{ operator: 'f', operands: [] }],
+                        pdfSourceVector: {
+                            definitions: [{ commands: [0, 1, 1, 3], coords: [0, 0, 20, 0, 20, 20] }],
+                            instances: [{ definitionIndex: 0, matrix: [1, 0, 0, 1, 0, 0] }],
+                        },
+                    },
+                    {
+                        type: 'image',
+                        x: 40,
+                        y: 10,
+                        width: 20,
+                        height: 20,
+                        source: 'a.png',
+                        pdfPaint: [{ operator: 'Do', operands: [] }],
+                    },
+                ],
+            }],
+        }
+
+        const converted = convertImportedPageToEditorElements(page, 1, {})
+        const state = defaultState()
+        const detail = state.template.bands.find(function (b) { return b.type === 'detail' })!
+        detail.elements = converted.elements
+
+        const vectorId = converted.elements[0]!.children[0]!.id
+        const unlockedState = reducer(state, {
+            type: 'UNLOCK_PDF_SOURCE_ELEMENTS',
+            payload: { bandId: detail.id, elementIds: [vectorId] },
+        })
+        const unlockedFrame = unlockedState.template.bands.find(function (b) { return b.id === detail.id })!.elements[0]!
+        expect(unlockedFrame.importedPdfRenderState?.frame?.pdfForm?.paintScope).toBeUndefined()
+        expect(unlockedFrame.children[0]!.pdfSourceLocked).toBe(false)
+        expect(unlockedFrame.children[0]!.importedPdfRenderState?.common.pdfPaint).toBeUndefined()
+        expect(unlockedFrame.children[0]!.importedPdfRenderState?.path?.pdfSourceVector).toBeUndefined()
+        expect(unlockedFrame.children[0]!.pathSubpaths.length).toBe(1)
+
+        const imageId = converted.elements[0]!.children[1]!.id
+        const replacementPiece = createDefaultElement('piece_1', 'image', 40, 10, 10, 20)
+        replacementPiece.source = 'piece_1.png'
+        const slicedState = reducer(state, {
+            type: 'APPLY_IMAGE_SLICE',
+            payload: {
+                bandId: detail.id,
+                elementId: imageId,
+                pieces: [replacementPiece],
+                nextElementIdCounter: 99,
+            },
+        })
+        const slicedFrame = slicedState.template.bands.find(function (b) { return b.id === detail.id })!.elements[0]!
+        expect(slicedFrame.importedPdfRenderState?.frame?.pdfForm?.paintScope).toBeUndefined()
+        expect(slicedFrame.children[1]!.id).toBe('piece_1')
     })
 })

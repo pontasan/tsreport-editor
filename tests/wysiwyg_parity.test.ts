@@ -6,10 +6,26 @@
 import { describe, expect, it, beforeAll } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { Font, TextMeasurer, createReport, type RenderEllipse, type RenderNode, type RenderPath, type RenderRect, type RenderText } from 'tsreport-core'
-import { buildRenderNodes } from '../src/app/[lang]/editor/element_renderer'
+import {
+    Font,
+    SvgBackend,
+    TextMeasurer,
+    createDxf,
+    createReport,
+    detectImageFormat,
+    getImageDimensions,
+    render,
+    renderToPdf,
+    writeDxf,
+    type RenderEllipse,
+    type RenderNode,
+    type RenderPath,
+    type RenderRect,
+    type RenderText,
+} from 'tsreport-core'
+import { buildRenderNodes, prepareBandRender } from '../src/app/[lang]/editor/element_renderer'
 import { convertEditorTemplateToCore } from '../src/app/[lang]/editor/template_converter'
-import { createDefaultElement, createDefaultTemplate, type TemplateElement } from '../src/app/[lang]/editor/reducer'
+import { createDefaultElement, createDefaultTemplate, defaultState, normalizeTemplate, reducer, type TemplateElement } from '../src/app/[lang]/editor/reducer'
 import type { FontResource } from '../src/app/[lang]/editor/font_loader'
 
 const FONT_PATH = resolve(process.cwd(), 'app/[lang]/fonts/NotoSansJP-VariableFont_wght.ttf')
@@ -442,6 +458,32 @@ describe('WYSIWYG parity: editor 単要素プレビュー vs core 出力', () =>
         expect(editorNodes.images).toEqual(coreNodes.images)
     })
 
+    // Verify cover scales aspect-preservingly to cover the frame and clips overflow identically to core 1.1.0
+    it('image: scaleMode=cover が core と一致する', () => {
+        for (const hAlign of ['left', 'center', 'right'] as const) {
+            for (const vAlign of ['top', 'middle', 'bottom'] as const) {
+                const el = makeImageElement(100, 80, 200, 100)
+                el.scaleMode = 'cover'
+                el.imageHAlign = hAlign
+                el.imageVAlign = vAlign
+                const { editorNodes, coreNodes } = renderBothWays(el)
+                expect(coreNodes.images.length).toBe(1)
+                expect(editorNodes.images).toEqual(coreNodes.images)
+            }
+        }
+    })
+
+    // Verify cover renders design-time placeholder cleanly when image bytes are an unresolved URL (e.g. while fetching or typing a path)
+    it('image: scaleMode=cover で画像バイト未解決URLの間は例外を投げずデザイン時プレースホルダを描画する', () => {
+        const el = createDefaultElement('el1', 'image', 0, 0, 100, 80)
+        el.source = 'https://example.invalid/pending-logo.png'
+        el.scaleMode = 'cover'
+        const editorResult = buildRenderNodes(el, fontRegistry, FONT_ID, mathFonts, null)
+        const editorNodes = collectAll(editorResult.nodes)
+        expect(editorNodes.images.length).toBe(0)
+        expect(editorNodes.texts.some(function (t) { return t.text === '[Image]' })).toBe(true)
+    })
+
     // Verify a quoted sourceExpression literal resolves to the same geometry as core
     it('image: sourceExpression の文字列リテラルでも core と一致する', () => {
         const el = createDefaultElement('el1', 'image', 0, 0, 100, 80)
@@ -543,5 +585,179 @@ describe('WYSIWYG parity: editor 単要素プレビュー vs core 出力', () =>
         expect(editorNodes.texts).toEqual(coreNodes.texts)
         // Border lines also match (count and coordinates)
         expect(editorNodes.lines).toEqual(coreNodes.lines)
+    })
+
+    // Verify tabStops (left, center, right, decimal + custom alignOn) match between editor canvas and core 1.1.0
+    it('staticText: tabStops (left / center / right / decimal + alignOn) が core と一致する', () => {
+        const el = makeTextElement('staticText', '\tLeft\tCenter\tRight\t1,234.56\n\tA\tB\tC\t78円90')
+        el.width = 360
+        el.height = 60
+        el.tabStops = [
+            { position: 20, alignment: 'left' },
+            { position: 100, alignment: 'center' },
+            { position: 180, alignment: 'right' },
+            { position: 260, alignment: 'decimal' },
+        ]
+        const { editorNodes, coreNodes } = renderBothWays(el)
+        expect(coreNodes.texts.length).toBeGreaterThan(4)
+        expect(editorNodes.texts).toEqual(coreNodes.texts)
+
+        const yenTab = makeTextElement('staticText', '\t120円00\n\t5円50')
+        yenTab.width = 240
+        yenTab.tabStops = [{ position: 120, alignment: 'decimal', alignOn: '円' }]
+        const normalized = normalizeTemplate(singleElementTemplate(yenTab))
+        const titleBand = normalized.bands.find(function (b) { return b.type === 'title' })!
+        const normalizedEl = titleBand.elements[0]!
+        expect(normalizedEl.tabStops).toEqual([{ position: 120, alignment: 'decimal', alignOn: '円' }])
+        const yenBoth = renderBothWays(normalizedEl)
+        expect(yenBoth.editorNodes.texts).toEqual(yenBoth.coreNodes.texts)
+    })
+
+    // Verify layoutMode='flow', reflow, band.keepWithNext, band.paragraph, and element.paragraph work end-to-end
+    it('flow layout: layoutMode=flow, reflow, keepWithNext, paragraph が reducer / normalize / createReport で機能する', () => {
+        let state = defaultState()
+        state = reducer(state, {
+            type: 'UPDATE_REPORT_SETTINGS',
+            payload: { settings: { layoutMode: 'flow', reflow: { maxPasses: 6 } } },
+        })
+        const detailBand = state.template.bands.find(function (b) { return b.type === 'detail' })!
+        state = reducer(state, {
+            type: 'UPDATE_BAND_PROPS',
+            payload: {
+                bandId: detailBand.id,
+                props: {
+                    keepWithNext: true,
+                    paragraph: { orphans: 2, widows: 2, japanese: true, hangingPunctuation: true },
+                },
+            },
+        })
+
+        const template = normalizeTemplate(state.template)
+        template.pageSettings = {
+            ...template.pageSettings,
+            size: 'custom',
+            width: 220,
+            height: 90,
+            marginTop: 10,
+            marginBottom: 10,
+            marginLeft: 10,
+            marginRight: 10,
+            columnWidth: 200,
+        }
+        const detail = template.bands.find(function (b) { return b.type === 'detail' })!
+        detail.height = 24
+        const flowText = createDefaultElement('flow_1', 'staticText', 0, 0, 200, 24)
+        flowText.text = '総ページ数={{pages}}。長い段落テキストを複数ページへ流し込み、段落制御とリフロー固定点解決を検証します。'
+        flowText.style.fontFamily = FONT_ID
+        flowText.style.fontSize = 11
+        flowText.paragraph = { orphans: 2, widows: 2, japanese: true, hangingPunctuation: true }
+        detail.elements = [flowText]
+        template.bands = [detail]
+
+        const coreTemplate = convertEditorTemplateToCore(template)
+        expect(coreTemplate.layoutMode).toBe('flow')
+        expect(coreTemplate.reflow).toEqual({ maxPasses: 6 })
+        expect(coreTemplate.bands.details?.[0]?.keepWithNext).toBe(true)
+        expect(coreTemplate.bands.details?.[0]?.paragraph).toEqual({
+            orphans: 2,
+            widows: 2,
+            japanese: true,
+            hangingPunctuation: true,
+        })
+
+        const doc = createReport(
+            coreTemplate,
+            { rows: [{}, {}, {}] },
+            { fontMap: coreFontMap },
+        )
+        expect(doc.pages.length).toBeGreaterThan(1)
+        const firstPageText = collectAll(doc.pages[0]!.children).texts.map(function (t) { return t.text }).join('')
+        expect(firstPageText).toContain(String(doc.pages.length))
+        expect(firstPageText).not.toContain('{{pages}}')
+    })
+
+    // Verify ImageDef.sourceRect crops the fractional region identically in editor canvas and core 1.1.0
+    it('image: sourceRect の部分領域トリミングが全 scaleMode で core と一致する', () => {
+        for (const scaleMode of ['retainShape', 'cover', 'clip', 'fillFrame'] as const) {
+            const el = makeImageElement(100, 80, 200, 100)
+            el.scaleMode = scaleMode
+            el.imageHAlign = 'center'
+            el.imageVAlign = 'middle'
+            el.sourceRect = { x: 0.25, y: 0.1, width: 0.5, height: 0.8 }
+            const { editorNodes, coreNodes } = renderBothWays(el)
+            expect(coreNodes.images.length).toBe(1)
+            expect(editorNodes.images).toEqual(coreNodes.images)
+        }
+    })
+
+    // Verify unresolved HTTP URL with sourceRect or .dxf renders placeholder without RangeError in both single and >60 batch modes
+    it('image: sourceRect / .dxf の未解決URLは単要素でも60要素超バッチでも例外を投げずプレースホルダになる', () => {
+        for (const url of ['https://example.invalid/crop.png', 'https://example.invalid/plan.dxf']) {
+            const el = createDefaultElement('img_pending', 'image', 0, 0, 100, 80)
+            el.source = url
+            el.scaleMode = 'retainShape'
+            el.sourceRect = url.endsWith('.png') ? { x: 0.1, y: 0.1, width: 0.5, height: 0.5 } : null
+
+            const single = collectAll(buildRenderNodes(el, fontRegistry, FONT_ID, mathFonts, null).nodes)
+            expect(single.images.length).toBe(0)
+            expect(single.texts.some(function (t) { return t.text === '[Image]' })).toBe(true)
+
+            // Build an imported-PDF batch band so BandCanvas prepareBandRender flushImported runs
+            const template = createDefaultTemplate()
+            const band = template.bands.find(function (b) { return b.type === 'detail' })!
+            band.height = 200
+            const importedPending: TemplateElement = {
+                ...el,
+                id: 'el_0',
+                importedPdfRenderState: { common: {} },
+            }
+            const elements: TemplateElement[] = [importedPending]
+            for (let i = 1; i <= 64; i++) {
+                const rect = createDefaultElement('el_' + i, 'rectangle', (i % 8) * 12, Math.floor(i / 8) * 12, 10, 10)
+                rect.importedPdfRenderState = { common: {} }
+                elements.push(rect)
+            }
+            band.elements = elements
+            const prepared = prepareBandRender(band, 400, 200, fontRegistry, FONT_ID, mathFonts, null)
+            expect(prepared.page.children.length).toBeGreaterThan(0)
+        }
+    })
+
+    // Verify native AutoCAD .dxf vector ImageDef renders identically in editor canvas, createReport, renderToSvg, and renderToPdf
+    it('image: DXF ベクター図面を ImageDef として配置・寸法取得・SVG/PDF出力できる', () => {
+        const dxfDoc = createDxf({
+            entities: [
+                { type: 'LINE', start: [0, 0], end: [120, 60] },
+                { type: 'CIRCLE', center: [60, 30], radius: 20 },
+            ],
+        })
+        const dxfBytes = writeDxf(dxfDoc)
+        expect(detectImageFormat(dxfBytes)).toBe('dxf')
+        const dims = getImageDimensions(dxfBytes)
+        expect(dims).not.toBeNull()
+        expect(dims!.width).toBeGreaterThan(0)
+        expect(dims!.height).toBeGreaterThan(0)
+
+        const dxfDataUri = 'data:application/dxf;base64,' + Buffer.from(dxfBytes).toString('base64')
+        const el = createDefaultElement('dxf_1', 'image', 0, 0, 120, 60)
+        el.source = dxfDataUri
+        el.scaleMode = 'retainShape'
+        const { editorNodes, coreDoc, coreNodes } = renderBothWays(el)
+        expect(coreNodes.images.length).toBe(1)
+        expect(editorNodes.images).toEqual(coreNodes.images)
+
+        const svgBackend = new SvgBackend({
+            fonts: { [FONT_ID]: fontRegistry.get(FONT_ID)!.font },
+            images: coreDoc.images,
+        })
+        render(coreDoc, svgBackend)
+        const svgPages = svgBackend.getPages()
+        expect(svgPages[0]).toMatch(/<(path|line|circle)/)
+
+        const pdfBytes = renderToPdf(coreDoc, {
+            fonts: { [FONT_ID]: fontRegistry.get(FONT_ID)!.font },
+            images: coreDoc.images,
+        })
+        expect(pdfBytes.byteLength).toBeGreaterThan(100)
     })
 })

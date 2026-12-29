@@ -27,8 +27,7 @@ export default function PrintHistoryDialog(props: Props) {
     const [first, setFirst] = useState(0)
     const [loading, setLoading] = useState(false)
 
-    function load(offset: number) {
-        setLoading(true)
+    function fetchHistoryPage(offset: number) {
         Action.getPrintHistory(offset, ROWS).then(function (page) {
             setItems(page.items)
             setTotal(page.total)
@@ -36,12 +35,24 @@ export default function PrintHistoryDialog(props: Props) {
         }).catch(function () { setLoading(false) })
     }
 
-    useEffect(function () {
+    function load(offset: number) {
+        setLoading(true)
+        fetchHistoryPage(offset)
+    }
+
+    const [prevVisible, setPrevVisible] = useState(visible)
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
         if (visible) {
             setFirst(0)
-            load(0)
+            setLoading(true)
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }
+
+    useEffect(function () {
+        if (visible) {
+            fetchHistoryPage(0)
+        }
     }, [visible])
 
     function onPage(e: DataTablePageEvent) {

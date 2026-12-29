@@ -1,16 +1,19 @@
 FROM amazonlinux:2023 AS runtime
-# Update packages and install dependencies.
-RUN yum update -y; \
-    yum install glibc-langpack-ja -y; \
-    yum install glibc-langpack-en -y; \
-    yum install -y shadow-utils -y; \
-    yum install procps -y; \
-    yum install tar -y; \
-    yum install gzip -y; \
-    yum install zip -y; \
-    yum install unzip -y; \
-    yum clean all; \
-    rm -rf /var/cache/yum
+# Update OS packages and install runtime dependencies (libatomic is required by Node.js 26).
+RUN dnf update -y && \
+    dnf install -y \
+        glibc-langpack-ja \
+        glibc-langpack-en \
+        shadow-utils \
+        procps \
+        tar \
+        gzip \
+        zip \
+        unzip \
+        findutils \
+        libatomic && \
+    dnf clean all && \
+    rm -rf /var/cache/dnf
 # Create the node group and user.
 RUN groupadd --gid 1000 node \
     && useradd --uid 1000 --gid node --shell /bin/bash --create-home node
@@ -20,24 +23,25 @@ RUN mkdir -p /var/node \
 # Configure locale.
 ENV LANG=ja_JP.utf8
 # Configure timezone.
-RUN rm -f /etc/localtime; \
+RUN rm -f /etc/localtime && \
     ln -fs /usr/share/zoneinfo/Asia/Tokyo /etc/localtime
 # Script directory.
-RUN mkdir /scripts ; \
+RUN mkdir /scripts && \
     chmod 755 /scripts
 # Copy scripts and update permissions.
 COPY server/node/entrypoint.sh /scripts/
 RUN chmod 755 /scripts/*.sh
 USER node
-ARG TSREPORT_NODE_VERSION=24.11.0
-ARG TSREPORT_NPM_VERSION=11.18.0
-ARG TSREPORT_PM2_VERSION=7.0.3
-RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && \
+ARG TSREPORT_NODE_VERSION=26.15.1
+ARG TSREPORT_NPM_VERSION=12.2.3
+ARG TSREPORT_PM2_VERSION=7.1.4
+RUN set -o pipefail && \
+    curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash && \
     . ~/.nvm/nvm.sh && \
     nvm install "${TSREPORT_NODE_VERSION}" && \
     nvm alias default "${TSREPORT_NODE_VERSION}" && \
-    npm install -g "npm@${TSREPORT_NPM_VERSION}" && \
-    npm install -g "pm2@${TSREPORT_PM2_VERSION}" && \
+    npm install -g "npm@${TSREPORT_NPM_VERSION}" --min-release-age=5 && \
+    npm install -g "pm2@${TSREPORT_PM2_VERSION}" --min-release-age=5 && \
     ln -s "$(dirname "$(command -v node)")" ~/.nvm/current
 ENV PATH="/home/node/.nvm/current:${PATH}"
 # Entrypoint.

@@ -1,17 +1,11 @@
 'use client'
 
-import React, { useRef, useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import styles from './json_tree_panel.module.css'
 
 type Props = {
     content: string
     onNodeClick?: (path: string) => void
-}
-
-type ParseCache = {
-    source: string
-    parsed: unknown
-    error: string | null
 }
 
 // Determine whether a value is an object or array
@@ -123,25 +117,15 @@ function renderNode(key: string | number, value: unknown, depth: number, collaps
 }
 
 export default function JsonTreePanel(props: Props) {
-    const cacheRef = useRef<ParseCache>({ source: '', parsed: null, error: null })
     const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
 
-    // Parse cache.
-    let parsed: unknown = null
-    let error: string | null = null
-    if (props.content === cacheRef.current.source) {
-        parsed = cacheRef.current.parsed
-        error = cacheRef.current.error
-    } else {
+    const { parsed, error } = useMemo(function (): { parsed: unknown, error: string | null } {
         try {
-            parsed = JSON.parse(props.content)
-            error = null
+            return { parsed: JSON.parse(props.content), error: null }
         } catch (e) {
-            parsed = null
-            error = e instanceof Error ? e.message : String(e)
+            return { parsed: null, error: e instanceof Error ? e.message : String(e) }
         }
-        cacheRef.current = { source: props.content, parsed: parsed, error: error }
-    }
+    }, [props.content])
 
     function toggle(path: string) {
         setCollapsed(function (prev) {

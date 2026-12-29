@@ -24,10 +24,17 @@ export default function McpSettingsDialog(props: Props) {
     const [globalEnabled, setGlobalEnabled] = useState(true)
     const [globalPort, setGlobalPort] = useState('')
     const [isRegenerateConfirmOpen, setIsRegenerateConfirmOpen] = useState(false)
+    const [prevVisible, setPrevVisible] = useState(visible)
+
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
+        if (visible) {
+            setSettings(null)
+        }
+    }
 
     useEffect(function () {
         if (!visible) return
-        setSettings(null)
         Action.getMcpSettings().then(function (info) {
             setSettings(info)
             if (info.global !== undefined) {

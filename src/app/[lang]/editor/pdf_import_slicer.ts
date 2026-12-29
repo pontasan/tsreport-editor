@@ -584,7 +584,15 @@ async function rebuildElements(
         }
         if (element.children.length > 0) {
             const children = await rebuildElements(element.children, offsetX + element.x, offsetY + element.y, key, context)
-            result.push(children === element.children ? element : { ...element, children })
+            if (children === element.children) {
+                result.push(element)
+            } else {
+                result.push({
+                    ...element,
+                    children,
+                    importedPdfRenderState: stripFramePaintScope(element.importedPdfRenderState),
+                })
+            }
             continue
         }
         result.push(element)
@@ -628,6 +636,9 @@ async function sliceImageElement(
             width: piece.rect.width,
             height: piece.rect.height,
             source: sourceKey,
+            sourceRect: null,
+            pdfSourceLocked: false,
+            importedPdfRenderState: stripSlicedImagePdfState(element.importedPdfRenderState),
         })
     }
     return result
@@ -659,12 +670,20 @@ function sliceVectorElement(
     context: ApplyContext,
 ): TemplateElement[] {
     let base = element.kind === 'path' ? element : shapeToPathElement(element)
+    if (base.importedPdfRenderState !== null) {
+        base = {
+            ...base,
+            importedPdfRenderState: stripElementPdfPaint(base.importedPdfRenderState),
+        }
+    }
     const source = base.importedPdfRenderState?.path?.pdfSourceVector
     if (source !== undefined) {
         const materialized = materializePdfSourceVector(source)
-        const { pdfSourceVector: _source, ...ordinaryPathState } = base.importedPdfRenderState!.path!
+        const ordinaryPathState = { ...base.importedPdfRenderState!.path! }
+        delete ordinaryPathState.pdfSourceVector
         base = {
             ...base,
+            pdfSourceLocked: false,
             pathSubpaths: pathArraysToSubpaths(materialized.commands, materialized.coords),
             importedPdfRenderState: { ...base.importedPdfRenderState!, path: ordinaryPathState },
         }
@@ -825,6 +844,38 @@ function collectImageSources(elements: TemplateElement[], out: Set<string>): voi
     for (let i = 0; i < elements.length; i++) {
         const element = elements[i]!
         if (element.kind === 'image' && element.source !== '') out.add(element.source)
+        const paintScopeImages = element.importedPdfRenderState?.frame?.pdfForm?.paintScope?.images
+        if (paintScopeImages !== undefined) {
+            const keys = Object.keys(paintScopeImages)
+            for (let k = 0; k < keys.length; k++) out.add(keys[k]!)
+        }
         if (element.children.length > 0) collectImageSources(element.children, out)
+    }
+}
+
+function stripElementPdfPaint(state: TemplateElement['importedPdfRenderState']): TemplateElement['importedPdfRenderState'] {
+    if (state === null || state.common.pdfPaint === undefined) return state
+    const common = { ...state.common }
+    delete common.pdfPaint
+    return { ...state, common }
+}
+
+function stripSlicedImagePdfState(state: TemplateElement['importedPdfRenderState']): TemplateElement['importedPdfRenderState'] {
+    const withoutPaint = stripElementPdfPaint(state)
+    if (withoutPaint === null || withoutPaint.image === undefined) return withoutPaint
+    const restImage = { ...withoutPaint.image }
+    delete restImage.pdfCmykJpeg
+    delete restImage.pdfSourceImage
+    delete restImage.affineTransform
+    return { ...withoutPaint, image: restImage }
+}
+
+function stripFramePaintScope(state: TemplateElement['importedPdfRenderState']): TemplateElement['importedPdfRenderState'] {
+    if (state === null || state.frame?.pdfForm?.paintScope === undefined) return state
+    const pdfForm = { ...state.frame.pdfForm }
+    delete pdfForm.paintScope
+    return {
+        ...state,
+        frame: { ...state.frame, pdfForm },
     }
 }

@@ -3,7 +3,7 @@
 import { Button } from 'primereact/button'
 import { Dialog } from 'primereact/dialog'
 import { InputText } from 'primereact/inputtext'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useUiMessages } from '@/lib/client/i18n/use_ui_messages'
 import { Action } from './action'
 import styles from './password_change_dialog.module.css'
@@ -21,14 +21,16 @@ export default function PasswordChangeDialog(props: Props) {
     const [currentPw, setCurrentPw] = useState('')
     const [newPw, setNewPw] = useState('')
     const [confirmPw, setConfirmPw] = useState('')
+    const [prevVisible, setPrevVisible] = useState(visible)
 
-    useEffect(function () {
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
         if (visible) {
             setCurrentPw('')
             setNewPw('')
             setConfirmPw('')
         }
-    }, [visible])
+    }
 
     async function handleChange() {
         await Action.changeOwnPassword(currentPw, newPw)

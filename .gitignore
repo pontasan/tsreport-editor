@@ -1,5 +1,7 @@
 node_modules/
 server/db/pgdata/data
+server/db/pgdata/backup-*
+server/db/pgdata/.data.upgrade-*
 .DS_Store
 *.log
 logs/

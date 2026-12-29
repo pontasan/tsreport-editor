@@ -5,12 +5,16 @@ import type {
     ImageDef,
     MeshGradientDef,
     PageTransparencyGroupDef,
+    ParagraphDef,
     PdfAxialRadialShadingDef,
     PdfSourceVectorDef,
     PdfSpecialColorDef,
+    StaticTextDef,
     TilingPatternDef,
 } from 'tsreport-core'
 import { materializePdfSourceVector } from 'tsreport-core'
+
+export type TabStopDef = NonNullable<StaticTextDef['tabStops']>[number]
 import { convertColorToMode } from './color_input_util'
 // Report editor state management
 
@@ -170,6 +174,8 @@ export type TableCellStyle = {
 
 export type TableColumn = {
     width: number,
+    minWidth?: number,
+    maxWidth?: number,
     style: TableCellStyle
 }
 
@@ -206,6 +212,7 @@ export type CrosstabMeasure = {
  */
 export type ImportedPdfRenderState = {
     common: {
+        pdfPaint?: ElementDef['pdfPaint'],
         blendMode?: ElementDef['blendMode'],
         overprintFill?: boolean,
         overprintStroke?: boolean,
@@ -226,6 +233,8 @@ export type ImportedPdfRenderState = {
         strokeDashoffset?: number,
     },
     image?: {
+        pdfCmykJpeg?: ImageDef['pdfCmykJpeg'],
+        pdfSourceImage?: ImageDef['pdfSourceImage'],
         affineTransform?: [number, number, number, number, number, number],
         interpolate?: boolean,
         alternates?: ImageDef['alternates'],
@@ -282,7 +291,9 @@ export type TemplateElement = {
     firstLineIndent: number,
     leftIndent: number,
     rightIndent: number,
+    tabStops: TabStopDef[],
     tabStopWidth: number,
+    paragraph: ParagraphDef | null,
     wrap: boolean,
     shrinkToFit: boolean,
     minFontSize: number,
@@ -360,7 +371,8 @@ export type TemplateElement = {
     // === image specific ===
     source: string,
     sourceExpression: string,
-    scaleMode: 'clip' | 'fillFrame' | 'retainShape' | 'realSize',
+    sourceRect: { x: number, y: number, width: number, height: number } | null,
+    scaleMode: 'clip' | 'fillFrame' | 'retainShape' | 'cover' | 'realSize',
     imageHAlign: 'left' | 'center' | 'right',
     imageVAlign: 'top' | 'middle' | 'bottom',
     onError: 'error' | 'blank' | 'icon',
@@ -414,6 +426,7 @@ export type TemplateElement = {
     dataSourceExpression: string,
 
     // === table specific ===
+    tableAutoWidth: boolean,
     tableColumns: TableColumn[],
 
     // === table child element specific ===
@@ -456,6 +469,8 @@ export type Band = {
     height: number,
     startNewPage: boolean,
     splitType: 'Stretch' | 'Prevent' | 'Immediate',
+    keepWithNext?: boolean,
+    paragraph?: ParagraphDef,
     elements: TemplateElement[],
     printWhenExpression: string,
     enabled: boolean
@@ -523,6 +538,8 @@ export type PageSettings = {
 // =====================================
 export type ReportTemplate = {
     name: string,
+    layoutMode?: 'flow',
+    reflow?: { maxPasses?: number },
     pageSettings: PageSettings,
     bands: Band[],
     groups: ReportGroup[],
@@ -610,6 +627,7 @@ export type ActionType =
     { type: 'UPDATE_BAND_START_NEW_PAGE', payload: { bandId: string, startNewPage: boolean } } |
     { type: 'UPDATE_BAND_SPLIT_TYPE', payload: { bandId: string, splitType: Band['splitType'] } } |
     { type: 'UPDATE_BAND_PRINT_WHEN_EXPRESSION', payload: { bandId: string, printWhenExpression: string } } |
+    { type: 'UPDATE_BAND_PROPS', payload: { bandId: string, props: Partial<Pick<Band, 'keepWithNext' | 'paragraph'>> } } |
     { type: 'TOGGLE_BAND_ENABLED', payload: { bandId: string } } |
     //=============================================================================
     { type: 'BEGIN_TEXT_INPUT' } |
@@ -633,7 +651,7 @@ export type ActionType =
     { type: 'APPLY_PDF_IMPORT', payload: { pageSettings: PageSettings, bands: PdfImportBandContent[], disabledBandTypes: BandType[], nextElementIdCounter: number } } |
     { type: 'APPLY_IMAGE_SLICE', payload: { bandId: string, elementId: string, pieces: TemplateElement[], nextElementIdCounter: number } } |
     //=============================================================================
-    { type: 'UPDATE_REPORT_SETTINGS', payload: { settings: Partial<Pick<ReportTemplate, 'name' | 'titleNewPage' | 'summaryNewPage' | 'summaryWithPageHeaderAndFooter' | 'testDataPath'>> } } |
+    { type: 'UPDATE_REPORT_SETTINGS', payload: { settings: Partial<Pick<ReportTemplate, 'name' | 'layoutMode' | 'reflow' | 'titleNewPage' | 'summaryNewPage' | 'summaryWithPageHeaderAndFooter' | 'testDataPath'>> } } |
     //=============================================================================
     { type: 'LOAD_TEMPLATE', payload: { template: ReportTemplate } } |
     //=============================================================================
@@ -894,7 +912,9 @@ export function createDefaultElement(
         firstLineIndent: 0,
         leftIndent: 0,
         rightIndent: 0,
+        tabStops: [],
         tabStopWidth: 40,
+        paragraph: null,
         wrap: true,
         shrinkToFit: false,
         minFontSize: 4,
@@ -975,6 +995,7 @@ export function createDefaultElement(
         // image specific
         source: '',
         sourceExpression: '',
+        sourceRect: null,
         scaleMode: 'retainShape',
         imageHAlign: 'center',
         imageVAlign: 'middle',
@@ -1022,6 +1043,7 @@ export function createDefaultElement(
         dataSourceExpression: '',
 
         // table specific
+        tableAutoWidth: false,
         tableColumns: [],
 
         // table child element specific
@@ -1280,8 +1302,72 @@ function normalizeTableRow(raw: Record<string, unknown>): TableRow {
 function normalizeTableColumn(raw: Record<string, unknown>): TableColumn {
     return {
         width: typeof raw.width === 'number' ? raw.width : 80,
+        minWidth: typeof raw.minWidth === 'number' && Number.isFinite(raw.minWidth) && raw.minWidth >= 0 ? raw.minWidth : undefined,
+        maxWidth: typeof raw.maxWidth === 'number' && Number.isFinite(raw.maxWidth) && raw.maxWidth > 0 ? raw.maxWidth : undefined,
         style: normalizeTableCellStyle(raw.style as Record<string, unknown> | undefined),
     }
+}
+
+function normalizeTabStops(value: unknown): TabStopDef[] {
+    if (!Array.isArray(value)) return []
+    const result: TabStopDef[] = []
+    for (let i = 0; i < value.length; i++) {
+        const entry = value[i]
+        if (entry === null || typeof entry !== 'object') continue
+        const record = entry as Record<string, unknown>
+        if (typeof record.position !== 'number' || !Number.isFinite(record.position) || record.position < 0) continue
+        const alignment = record.alignment === 'left' || record.alignment === 'center' || record.alignment === 'right' || record.alignment === 'decimal'
+            ? record.alignment
+            : undefined
+        const alignOn = typeof record.alignOn === 'string' && record.alignOn !== '' ? record.alignOn : undefined
+        result.push({
+            position: record.position,
+            ...(alignment !== undefined ? { alignment } : {}),
+            ...(alignOn !== undefined ? { alignOn } : {}),
+        })
+    }
+    return result
+}
+
+function normalizeParagraphDef(value: unknown): ParagraphDef | null {
+    if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) return null
+    const record = value as Record<string, unknown>
+    const out: ParagraphDef = {}
+    let hasField = false
+    if (typeof record.orphans === 'number' && Number.isInteger(record.orphans) && record.orphans > 0) {
+        out.orphans = record.orphans
+        hasField = true
+    }
+    if (typeof record.widows === 'number' && Number.isInteger(record.widows) && record.widows > 0) {
+        out.widows = record.widows
+        hasField = true
+    }
+    if (typeof record.japanese === 'boolean') {
+        out.japanese = record.japanese
+        hasField = true
+    }
+    if (typeof record.hangingPunctuation === 'boolean') {
+        out.hangingPunctuation = record.hangingPunctuation
+        hasField = true
+    }
+    if (record.float !== undefined && record.float !== null && typeof record.float === 'object' && !Array.isArray(record.float)) {
+        out.float = record.float as ParagraphDef['float']
+        hasField = true
+    }
+    if (record.footnote !== undefined && record.footnote !== null && typeof record.footnote === 'object' && !Array.isArray(record.footnote)) {
+        out.footnote = record.footnote as ParagraphDef['footnote']
+        hasField = true
+    }
+    return hasField ? out : null
+}
+
+function normalizeImageSourceRect(value: unknown): { x: number, y: number, width: number, height: number } | null {
+    if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) return null
+    const record = value as Record<string, unknown>
+    if (typeof record.x !== 'number' || typeof record.y !== 'number' || typeof record.width !== 'number' || typeof record.height !== 'number') return null
+    if (!Number.isFinite(record.x) || !Number.isFinite(record.y) || !Number.isFinite(record.width) || !Number.isFinite(record.height)) return null
+    if (record.width <= 0 || record.height <= 0) return null
+    return { x: record.x, y: record.y, width: record.width, height: record.height }
 }
 
 function normalizeCrosstabGroup(raw: Record<string, unknown>): CrosstabGroup {
@@ -1471,7 +1557,9 @@ function normalizeElement(raw: Record<string, unknown>): TemplateElement {
         firstLineIndent: typeof raw.firstLineIndent === 'number' ? raw.firstLineIndent : d.firstLineIndent,
         leftIndent: typeof raw.leftIndent === 'number' ? raw.leftIndent : d.leftIndent,
         rightIndent: typeof raw.rightIndent === 'number' ? raw.rightIndent : d.rightIndent,
+        tabStops: normalizeTabStops(raw.tabStops),
         tabStopWidth: typeof raw.tabStopWidth === 'number' ? raw.tabStopWidth : d.tabStopWidth,
+        paragraph: normalizeParagraphDef(raw.paragraph),
         wrap: typeof raw.wrap === 'boolean' ? raw.wrap : d.wrap,
         shrinkToFit: typeof raw.shrinkToFit === 'boolean' ? raw.shrinkToFit : d.shrinkToFit,
         minFontSize: typeof raw.minFontSize === 'number' ? raw.minFontSize : d.minFontSize,
@@ -1526,6 +1614,8 @@ function normalizeElement(raw: Record<string, unknown>): TemplateElement {
         pathStrokeJoin: typeof raw.pathStrokeJoin === 'string' ? raw.pathStrokeJoin as TemplateElement['pathStrokeJoin'] : d.pathStrokeJoin,
         source: typeof raw.source === 'string' ? raw.source : d.source,
         sourceExpression: typeof raw.sourceExpression === 'string' ? raw.sourceExpression : d.sourceExpression,
+        sourceRect: normalizeImageSourceRect(raw.sourceRect)
+            ?? normalizeImageSourceRect((raw.importedPdfRenderState as { image?: { sourceRect?: unknown } } | null | undefined)?.image?.sourceRect),
         scaleMode: typeof raw.scaleMode === 'string' ? raw.scaleMode as TemplateElement['scaleMode'] : d.scaleMode,
         imageHAlign: typeof raw.imageHAlign === 'string' ? raw.imageHAlign as TemplateElement['imageHAlign'] : d.imageHAlign,
         imageVAlign: typeof raw.imageVAlign === 'string' ? raw.imageVAlign as TemplateElement['imageVAlign'] : d.imageVAlign,
@@ -1563,6 +1653,7 @@ function normalizeElement(raw: Record<string, unknown>): TemplateElement {
         breakType: typeof raw.breakType === 'string' ? raw.breakType as TemplateElement['breakType'] : d.breakType,
         templateExpression: typeof raw.templateExpression === 'string' ? raw.templateExpression : d.templateExpression,
         dataSourceExpression: typeof raw.dataSourceExpression === 'string' ? raw.dataSourceExpression : d.dataSourceExpression,
+        tableAutoWidth: typeof raw.tableAutoWidth === 'boolean' ? raw.tableAutoWidth : typeof raw.autoWidth === 'boolean' ? raw.autoWidth : d.tableAutoWidth,
         tableColumns: Array.isArray(raw.tableColumns)
             ? (raw.tableColumns as Record<string, unknown>[]).map(normalizeTableColumn)
             : d.tableColumns,
@@ -1658,6 +1749,7 @@ function normalizeBand(raw: Record<string, unknown>, index: number, usedIds: Set
     let id = typeof raw.id === 'string' && raw.id !== '' ? raw.id : 'band_' + index
     while (usedIds.has(id)) id = id + '_'
     usedIds.add(id)
+    const bandParagraph = normalizeParagraphDef(raw.paragraph)
     return {
         id,
         type: typeof raw.type === 'string' ? raw.type as BandType : 'detail',
@@ -1665,6 +1757,8 @@ function normalizeBand(raw: Record<string, unknown>, index: number, usedIds: Set
         height: typeof raw.height === 'number' ? raw.height : 0,
         startNewPage: typeof raw.startNewPage === 'boolean' ? raw.startNewPage : false,
         splitType: typeof raw.splitType === 'string' ? raw.splitType as Band['splitType'] : 'Stretch',
+        ...(raw.keepWithNext === true ? { keepWithNext: true } : {}),
+        ...(bandParagraph !== null ? { paragraph: bandParagraph } : {}),
         elements,
         printWhenExpression: typeof raw.printWhenExpression === 'string' ? raw.printWhenExpression : '',
         enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
@@ -1838,8 +1932,16 @@ export function normalizeTemplate(raw: ReportTemplate): ReportTemplate {
         return band
     })
     const reconciled = reconcileGroups(startNewPageAdjusted, normalizedGroups)
+    const rawReflow = raw.reflow as { maxPasses?: unknown } | undefined
+    const normalizedReflow = rawReflow !== undefined && rawReflow !== null && typeof rawReflow === 'object'
+        ? (typeof rawReflow.maxPasses === 'number' && Number.isInteger(rawReflow.maxPasses) && rawReflow.maxPasses > 0
+            ? { maxPasses: rawReflow.maxPasses }
+            : {})
+        : undefined
     return syncLegacyReportFlags({
         ...raw,
+        layoutMode: raw.layoutMode === 'flow' ? 'flow' : undefined,
+        reflow: raw.layoutMode === 'flow' ? normalizedReflow : undefined,
         pageSettings,
         titleNewPage: raw.titleNewPage ?? false,
         summaryNewPage: raw.summaryNewPage ?? false,
@@ -2295,11 +2397,17 @@ function unlockPdfSourceTree(element: TemplateElement, selectedIds: ReadonlySet<
     if (selected && element.pdfSourceLocked) {
         let importedPdfRenderState = element.importedPdfRenderState
         let pathSubpaths = element.pathSubpaths
+        if (importedPdfRenderState !== null && importedPdfRenderState.common.pdfPaint !== undefined) {
+            const commonWithoutPaint = { ...importedPdfRenderState.common }
+            delete commonWithoutPaint.pdfPaint
+            importedPdfRenderState = { ...importedPdfRenderState, common: commonWithoutPaint }
+        }
         const source = importedPdfRenderState?.path?.pdfSourceVector
         if (element.kind === 'path' && source !== undefined) {
             const materialized = materializePdfSourceVector(source)
             pathSubpaths = pathArraysToSubpaths(materialized.commands, materialized.coords)
-            const { pdfSourceVector: _source, ...ordinaryPathState } = importedPdfRenderState!.path!
+            const ordinaryPathState = { ...importedPdfRenderState!.path! }
+            delete ordinaryPathState.pdfSourceVector
             importedPdfRenderState = { ...importedPdfRenderState!, path: ordinaryPathState }
         }
         next = { ...element, pdfSourceLocked: false, pathSubpaths, importedPdfRenderState }
@@ -2311,7 +2419,14 @@ function unlockPdfSourceTree(element: TemplateElement, selectedIds: ReadonlySet<
         if (unlocked !== child) childrenChanged = true
         return unlocked
     })
-    return childrenChanged ? { ...next, children } : next
+    if (!childrenChanged) return next
+    let frameState = next.importedPdfRenderState
+    if (frameState?.frame?.pdfForm?.paintScope !== undefined) {
+        const pdfFormWithoutScope = { ...frameState.frame.pdfForm }
+        delete pdfFormWithoutScope.paintScope
+        frameState = { ...frameState, frame: { ...frameState.frame, pdfForm: pdfFormWithoutScope } }
+    }
+    return { ...next, children, importedPdfRenderState: frameState }
 }
 
 export function reducer(state: State, action: ActionType): State {
@@ -2749,6 +2864,14 @@ function reducerCore(state: State, action: ActionType): State {
             })
             return { ...state, template: { ...state.template, bands } }
         }
+        case 'UPDATE_BAND_PROPS': {
+            const { bandId, props } = action.payload
+            const bands = state.template.bands.map(function (band) {
+                if (band.id !== bandId) return band
+                return { ...band, ...props }
+            })
+            return { ...state, template: { ...state.template, bands } }
+        }
         case 'TOGGLE_BAND_ENABLED': {
             const { bandId } = action.payload
             const bands = state.template.bands.map(function (b) {
@@ -3111,7 +3234,16 @@ function replaceElementWithElements(elements: TemplateElement[], elementId: stri
         if (element.children.length > 0) {
             const children = replaceElementWithElements(element.children, elementId, replacements)
             if (children !== element.children) {
-                result.push({ ...element, children })
+                let importedPdfRenderState = element.importedPdfRenderState
+                if (importedPdfRenderState?.frame?.pdfForm?.paintScope !== undefined) {
+                    const pdfFormWithoutScope = { ...importedPdfRenderState.frame.pdfForm }
+                    delete pdfFormWithoutScope.paintScope
+                    importedPdfRenderState = {
+                        ...importedPdfRenderState,
+                        frame: { ...importedPdfRenderState.frame, pdfForm: pdfFormWithoutScope },
+                    }
+                }
+                result.push({ ...element, children, importedPdfRenderState })
                 changed = true
                 continue
             }
@@ -3132,7 +3264,7 @@ const HISTORY_LIMIT = 100
 const AUTO_COMMIT_ACTIONS: Set<string> = new Set([
     'ADD_ELEMENT', 'UPDATE_ELEMENT', 'UPDATE_ELEMENT_STYLE', 'DELETE_ELEMENT',
     'DELETE_ELEMENTS', 'PASTE_ELEMENTS', 'REPARENT_ELEMENT', 'MOVE_ELEMENT_TO_BAND', 'ADD_ELEMENT_TO_PARENT',
-    'ADD_BAND', 'REMOVE_BAND', 'TOGGLE_BAND_ENABLED', 'UPDATE_BAND_PRINT_WHEN_EXPRESSION',
+    'ADD_BAND', 'REMOVE_BAND', 'TOGGLE_BAND_ENABLED', 'UPDATE_BAND_PRINT_WHEN_EXPRESSION', 'UPDATE_BAND_PROPS',
     'ADD_GROUP', 'UPDATE_GROUP', 'REMOVE_GROUP',
     'UPDATE_PAGE_SETTINGS', 'APPLY_PDF_IMPORT', 'APPLY_IMAGE_SLICE', 'UPDATE_REPORT_SETTINGS',
     'LOAD_TEMPLATE', 'STOP_EDITING'

@@ -15,7 +15,7 @@ import { UserAccountDao } from '@/lib/server/dao/user_account'
 import { UserAccount } from '@/lib/server/entity/user_account'
 import { UserAdminLogic } from '@/lib/server/logic/user_admin_logic'
 import { WorkspacePaths } from '@/lib/server/logic/workspace_paths'
-import { createHash, createPublicKey, createVerify, randomUUID, type JsonWebKey as CryptoJsonWebKey, type KeyObject } from 'node:crypto'
+import { createHash, createPublicKey, createVerify, randomUUID, type JsonWebKeyInput, type KeyObject } from 'node:crypto'
 import { ClientBase } from 'pg'
 
 export type OAuthProvider = 'google' | 'microsoft'
@@ -224,7 +224,7 @@ export namespace OAuthLoginLogic {
         if (jwk === undefined || jwk.kty !== 'RSA') {
             throw new AuthenticationException()
         }
-        return createPublicKey({ key: jwk as CryptoJsonWebKey, format: 'jwk' })
+        return createPublicKey({ key: jwk as JsonWebKeyInput['key'], format: 'jwk' })
     }
 
     // Verifies the id_token's RS256 signature against the provider's JWKS and

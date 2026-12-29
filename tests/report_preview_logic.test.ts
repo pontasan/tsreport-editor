@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ClientBase } from 'pg'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { createReport } from 'tsreport-core'
 import { BusinessException } from '../src/lib/common/exception/business_exception'
 import { NotFoundException } from '../src/lib/common/exception/not_found_exception'
 import { ForbiddenException } from '../src/lib/common/exception/forbidden_exception'
+import { stringifyTemplateJson } from '../src/lib/common/utils/template_json'
 import { ReportApiLogic } from '../src/lib/server/logic/report_api_logic'
 import { ReportPreviewLogic } from '../src/lib/server/logic/report_preview_logic'
 
@@ -409,5 +411,94 @@ describe('font catalog and delivery', function () {
 
     test('getFontBinary reports an unknown font id as not found', async function () {
         await expect(ReportPreviewLogic.getFontBinary(fontDir, 'NoSuchFont', null)).rejects.toThrow(NotFoundException)
+    })
+})
+
+describe('preview JSON serialization for TypedArray-backed imported PDF elements', function () {
+    test('unpacks packedPatches/packedTriangles to standard JSON arrays and strips PDF-only binary blobs', async function () {
+        const points = new Float32Array(32)
+        for (let i = 0; i < 16; i++) {
+            points[i * 2] = (i % 4) * 10
+            points[i * 2 + 1] = Math.floor(i / 4) * 10
+        }
+        const colors = new Uint32Array([0xff0000, 0x00ff00, 0x0000ff, 0xffff00])
+
+        const meshPath = {
+            ...createBaseElement(),
+            id: 'mesh_1',
+            kind: 'path',
+            width: 30,
+            height: 30,
+            pathSubpaths: [{
+                closed: true,
+                anchors: [
+                    { x: 0, y: 0, inX: 0, inY: 0, outX: 0, outY: 0, handleMode: 'corner' },
+                    { x: 30, y: 0, inX: 30, inY: 0, outX: 30, outY: 0, handleMode: 'corner' },
+                    { x: 30, y: 30, inX: 30, inY: 30, outX: 30, outY: 30, handleMode: 'corner' },
+                    { x: 0, y: 30, inX: 0, inY: 30, outX: 0, outY: 30, handleMode: 'corner' },
+                ],
+            }],
+            pathFillType: 'mesh',
+            pathComplexFill: {
+                type: 'meshGradient',
+                packedPatches: { points, colors },
+            },
+            importedPdfRenderState: {
+                common: { pdfPaint: [{ operator: 'sh', operands: [] }] },
+            },
+        }
+        const cmykImage = {
+            ...createBaseElement(),
+            id: 'img_cmyk',
+            kind: 'image',
+            source: 'data:image/png;base64,' + PNG_BYTES.toString('base64'),
+            scaleMode: 'fillFrame',
+            importedPdfRenderState: {
+                common: { pdfPaint: [{ operator: 'Do', operands: [] }] },
+                image: {
+                    pdfCmykJpeg: { data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), previewDigest: 'sha256:test' },
+                },
+            },
+        }
+
+        const templateJson = stringifyTemplateJson(createTemplate('mesh_preview', [meshPath, cmykImage]))
+        const client = createStubDbClient({
+            grant: GRANT_ROW,
+            tag: {
+                id: 1,
+                workspace: WS1_KEY,
+                templatePath: 'reports/mesh.report',
+                tag: 'v1',
+                description: '',
+                templateJson,
+                endpoint: '',
+                version: 0,
+            },
+        })
+
+        const payload = await ReportPreviewLogic.getPublishedTemplate(
+            client,
+            2,
+            WS1_KEY,
+            'reports/mesh.report',
+            'v1',
+            fontDir,
+        )
+        // Simulate NextResponse.json -> browser res.json() roundtrip
+        const overWire = JSON.parse(JSON.stringify(payload)) as typeof payload
+        const wireElements = overWire.template.bands.details![0]!.elements!
+        const wirePath = wireElements[0] as { type: 'path', fill: { type: 'meshGradient', patches?: Array<{ points: number[], colors: string[] }>, packedPatches?: unknown }, pdfPaint?: unknown }
+        const wireImage = wireElements[1] as { type: 'image', pdfCmykJpeg?: unknown, pdfPaint?: unknown }
+
+        expect(wirePath.pdfPaint).toBeUndefined()
+        expect(wirePath.fill.packedPatches).toBeUndefined()
+        expect(wirePath.fill.patches).toHaveLength(1)
+        expect(wirePath.fill.patches![0]!.points).toHaveLength(32)
+        expect(wirePath.fill.patches![0]!.colors).toEqual(['#ff0000', '#00ff00', '#0000ff', '#ffff00'])
+        expect(wireImage.pdfCmykJpeg).toBeUndefined()
+        expect(wireImage.pdfPaint).toBeUndefined()
+
+        const doc = createReport(overWire.template, { rows: [{}] })
+        expect(doc.pages).toHaveLength(1)
     })
 })

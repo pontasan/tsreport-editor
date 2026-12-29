@@ -4,6 +4,8 @@ import pkg from "./package.json";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  poweredByHeader: false,
+  agentRules: false,
   // Single source of truth for the displayed app version: package.json. Inlined
   // into the bundle at build time so client components can read it.
   env: {
@@ -12,6 +14,7 @@ const nextConfig: NextConfig = {
   // Requests passing through proxy.ts (middleware) are limited to 10MB by default.
   // The editor-data import (tar.gz containing the whole NFS tree) can be much larger.
   experimental: {
+    agentUpgrade: false,
     proxyClientMaxBodySize: '1gb',
   },
   

@@ -32,7 +32,15 @@ export default function FontManagementDialog(props: Props) {
     const [busy, setBusy] = useState(false)
     const [uploadProgress, setUploadProgress] = useState<{ current: number, total: number, name: string } | null>(null)
     const [isDragOver, setIsDragOver] = useState(false)
+    const [prevVisible, setPrevVisible] = useState(visible)
     const fileRef = useRef<HTMLInputElement>(null)
+
+    if (visible !== prevVisible) {
+        setPrevVisible(visible)
+        if (visible) {
+            setLanguage(defaultLanguage)
+        }
+    }
 
     function reload() {
         Action.getAccountFonts().then(function (list) {
@@ -45,7 +53,6 @@ export default function FontManagementDialog(props: Props) {
         if (!visible) return
         reload()
         loadProposal(defaultLanguage)
-        setLanguage(defaultLanguage)
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visible])
 
