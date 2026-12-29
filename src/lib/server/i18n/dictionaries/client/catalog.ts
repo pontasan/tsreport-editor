@@ -538,6 +538,7 @@ const UI_TRANSLATIONS = {
     exampleNumberPattern: ['例: #,##0.00', 'Example: #,##0.00', '示例：#,##0.00', '예: #,##0.00', '範例：#,##0.00', 'Ví dụ: #,##0.00', 'ตัวอย่าง: #,##0.00', 'Contoh: #,##0.00', 'Beispiel: #,##0.00', 'Exemple : #,##0.00', 'Ejemplo: #,##0.00', 'Exemplo: #,##0.00', 'مثال: #,##0.00', 'דוגמה: #,##0.00'],
     row: ['行', 'Row', '行', '행', '列', 'Hàng', 'แถว', 'Baris', 'Zeile', 'Ligne', 'Fila', 'Linha', 'صف', 'שורה'],
     column: ['列', 'Column', '列', '열', '欄', 'Cột', 'คอลัมน์', 'Kolom', 'Spalte', 'Colonne', 'Columna', 'Coluna', 'عمود', 'עמודה'],
+    inheritColumn: ['列から継承', 'Inherit from column', '继承列设置', '열에서 상속', '繼承欄設定', 'Kế thừa từ cột', 'ใช้ค่าจากคอลัมน์', 'Warisi dari kolom', 'Von Spalte übernehmen', 'Hériter de la colonne', 'Heredar de la columna', 'Herdar da coluna', 'وراثة من العمود', 'ירושה מהעמודה'],
     cell: ['セル', 'Cell', '单元格', '셀', '儲存格', 'Ô', 'เซลล์', 'Sel', 'Zelle', 'Cellule', 'Celda', 'Célula', 'خلية', 'תא'],
     side: ['辺', 'Side', '边', '변', '邊', 'Cạnh', 'ด้าน', 'Sisi', 'Seite', 'Côté', 'Lado', 'Lado', 'جانب', 'צד'],
     repeatValues: ['繰り返し値を印刷', 'Print repeated values', '打印重复值', '반복 값 인쇄', '列印重複值', 'In giá trị lặp lại', 'พิมพ์ค่าที่ซ้ำ', 'Cetak nilai berulang', 'Wiederholte Werte drucken', 'Imprimer les valeurs répétées', 'Imprimir valores repetidos', 'Imprimir valores repetidos', 'طباعة القيم المتكررة', 'הדפסת ערכים חוזרים'],

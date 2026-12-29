@@ -306,6 +306,44 @@ describe('WYSIWYG parity: editor 単要素プレビュー vs core 出力', () =>
         expect(both.editorNodes.texts).toEqual(both.coreNodes.texts)
     })
 
+    it.each(['rectangle', 'ellipse', 'path'] as const)('%s: transparent の枠線を描画せずPDFを出力できる', (kind) => {
+        const el = createDefaultElement('shape', kind, 0, 0, 100, 50)
+        el.shapeFillType = 'solid'
+        el.shapeFillColor = '#152D3B'
+        el.pathFillColor = '#152D3B'
+        el.stroke = 'transparent'
+        el.strokeWidth = 2
+        el.style.forecolor = '#AABBCC'
+        const normalized = normalizeTemplate(singleElementTemplate(el)).bands.find(band => band.type === 'title')!.elements[0]!
+        const { editorNodes, coreNodes, coreDoc } = renderBothWays(normalized)
+        const key = kind === 'rectangle' ? 'rects' : kind === 'ellipse' ? 'ellipses' : 'paths'
+        expect(editorNodes[key]).toEqual(coreNodes[key])
+        expect(coreNodes[key]).toMatchObject([{ fill: '#152D3B', stroke: undefined }])
+        const svg = new SvgBackend({ fonts: {} })
+        render(coreDoc, svg)
+        expect(svg.getPages()[0]).toContain('fill="#152D3B"')
+        expect(svg.getPages()[0]).not.toContain('stroke=')
+        expect(renderToPdf(coreDoc, { fonts: {} }).byteLength).toBeGreaterThan(100)
+    })
+
+    it('does not paint a disabled background when a rectangle has no fill', () => {
+        const el = createDefaultElement('r', 'rectangle', 0, 0, 100, 50)
+        el.style.backcolor = '#AABBCC'
+        el.style.mode = 'transparent'
+        el.shapeFillType = 'none'
+        const { editorNodes, coreNodes } = renderBothWays(el)
+        expect(coreNodes.rects).toEqual(editorNodes.rects)
+        expect(coreNodes.rects[0]!.fill).toBeUndefined()
+    })
+
+    it('paints an explicitly opaque white background', () => {
+        const el = createDefaultElement('e', 'ellipse', 0, 0, 100, 50)
+        el.style.mode = 'opaque'
+        const { editorNodes, coreNodes } = renderBothWays(el)
+        expect(coreNodes.rects).toEqual(editorNodes.rects)
+        expect(coreNodes.rects[0]!.fill).toBe('#FFFFFF')
+    })
+
     // Verify rectangle fill and stroke render identically in both paths
     it('rectangle: 塗り・枠線の矩形が一致する', () => {
         const el = createDefaultElement('el1', 'rectangle', 0, 0, 100, 50)

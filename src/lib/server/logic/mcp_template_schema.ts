@@ -4,12 +4,16 @@
 // with it. Everything an AI needs to author a template without guessing
 // property names lives here.
 
+const SHAPE_STROKE = "string — color (default '#000000'). Set stroke to '' for no stroke, even at zero width."
+
 export const TEMPLATE_SCHEMA = {
     overview: {
         description: 'A report template is a JSON object (editor template format). '
             + 'save_template / validate_template / render_report / layout_report all take this format. '
             + 'normalizeTemplate fills every omitted property with its default, so you only need to '
-            + 'specify the properties that differ from the defaults shown here.',
+            + 'specify the properties that differ from the defaults shown here. '
+            + 'save_template and update_template_elements preserve supplied fields without expanding defaults. '
+            + 'Validation and rendering normalize legacy paint values in memory only.',
         units: 'All coordinates and sizes are points (pt, 1pt = 1/72 inch). A4 portrait = 595.28 x 841.89pt.',
         coordinateSystem: 'Element x/y are relative to the top-left of the containing band '
             + '(or the parent container element for children of frame/tableCell). Bands stack vertically '
@@ -110,7 +114,9 @@ export const TEMPLATE_SCHEMA = {
         },
         colorNote: "Every color-typed string accepts three forms: '#RRGGBB' (RGB), "
             + "'cmyk(C,M,Y,K)' (process color, percent 0-100), 'spot(Name,C,M,Y,K)' (spot color with its CMYK alternate). "
-            + 'CMYK/spot output natively to PDF (DeviceCMYK / Separation); previews show an RGB approximation.',
+            + 'CMYK/spot output natively to PDF (DeviceCMYK / Separation); previews show an RGB approximation. '
+            + "Use mode='transparent' for no background, null for a disabled border side, stop opacity 0 for a transparent gradient stop, "
+            + "and '' for absent formFieldBorderColor or formFieldBackgroundColor. Do not use 'transparent' or 'none' as color strings.",
         style: {
             fontFamily: 'string — a font id from list_fonts (default "builtin:NotoSansJP")',
             fontSize: 'number pt',
@@ -153,11 +159,11 @@ export const TEMPLATE_SCHEMA = {
         },
         line: { lineWidth: 'number pt', lineStyle: "'solid' | 'dashed' | 'dotted'", lineColor: "'#RRGGBB'" },
         rectangleEllipse: {
-            fill: "string — legacy solid fill '#RRGGBB' or 'transparent'; use shapeFillType/shapeFillColor/shapeGradient for new templates",
+            fill: "string — legacy solid fill. Use shapeFillType='none' for no fill or shapeFillType='solid' with shapeFillColor for a solid fill.",
             shapeFillType: "'none' | 'solid' | 'linear' | 'radial'",
             shapeFillColor: "string '#RRGGBB' — used when shapeFillType='solid'",
             shapeGradient: '{ x1,y1,x2,y2,cx,cy,r,stops } — coordinates are 0..1 object-box ratios; stops = { offset, color, opacity? }[]',
-            stroke: "string — '#RRGGBB' or 'transparent'",
+            stroke: SHAPE_STROKE,
             strokeWidth: 'number pt',
             radius: 'number pt (rectangle) — uniform corner radius',
             cornerRadii: 'topLeftRadius / topRightRadius / bottomRightRadius / bottomLeftRadius: number pt (rectangle, override radius per corner)',
@@ -168,7 +174,8 @@ export const TEMPLATE_SCHEMA = {
             pathFillColor: "string color — used when pathFillType='solid'",
             pathComplexFill: 'MeshGradientDef | TilingPatternDef | null — opaque complex fill preserved by import_pdf when pathFillType is mesh/pattern. Keep it as-is; it is not meant to be authored by hand',
             pathGradient: '{ x1,y1,x2,y2,cx,cy,r,stops } — coordinates are 0..1 object-box ratios; stops = { offset, color, opacity? }[]',
-            stroke: "string '#RRGGBB' or 'transparent'",
+            stroke: SHAPE_STROKE,
+            pathStrokeOpacity: 'number 0..1 — opacity of the stroke color (default 1)',
             strokeWidth: 'number pt',
             pathStrokeDash: 'number[] pt',
             pathStrokeCap: "'butt' | 'round' | 'square'",
@@ -193,7 +200,7 @@ export const TEMPLATE_SCHEMA = {
             tableAutoWidth: 'boolean — fit text columns to their measured content under per-column minWidth/maxWidth constraints',
             dataSourceExpression: 'string — expression returning detail rows array from the parent row ("" = main report rows)',
             tableColumns: '{ width: pt (or ratio when tableAutoWidth is true), minWidth?: pt, maxWidth?: pt, style: TableCellStyle }[]',
-            tableCellStyle: 'TableCellStyle — like style plus wrap/shrinkToFit/padding(number)/fitWidth',
+            tableCellStyle: "TableCellStyle — like style plus wrap/shrinkToFit/padding(number)/fitWidth. Use backcolorMode='solid' for explicit backcolor (including white), 'inherit' for the column background, 'none' to suppress it. Legacy '#FFFFFF' without a mode inherits.",
         },
         crosstab: {
             crosstabRowGroups: '{ field: string }[]', crosstabColumnGroups: '{ field: string }[]',

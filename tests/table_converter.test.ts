@@ -7,6 +7,49 @@ import { createDefaultElement, createDefaultTemplate, normalizeTemplate, type Re
 import { getTableColumns, getTableSectionRows, setTableColumns, updateTableChildren, updateTableColumnProps } from '../src/app/[lang]/editor/table_editor_model'
 
 describe('table editor integration', () => {
+    it.each([undefined, 'inherit', 'none', 'solid'] as const)('distinguishes white from column inheritance with mode %s', (mode) => {
+        const template = createDefaultTemplate()
+        const table = createDefaultElement('grid', 'table', 0, 0, 220, 100)
+        const columns = getTableColumns(table)
+        columns[0]!.style.backcolor = '#334455'
+        const rows = getTableSectionRows(table, 'detail')
+        const cell = rows[0]!.cells[0]!
+        cell.style = { ...cell.style, backcolor: '#FFFFFF', backcolorMode: mode }
+        template.bands.find(b => b.type === 'detail')!.elements = [
+            { ...table, ...updateTableChildren(table, { columns, detailRows: rows }) },
+        ]
+        const restored = normalizeTemplate(JSON.parse(JSON.stringify(template)))
+        const def = convertEditorTemplateToCore(restored).bands.details![0]!.elements![0]!
+        expect(def.type).toBe('table')
+        if (def.type === 'table') {
+            expect(def.columns[0]!.style!.backcolor).toBe('#334455')
+            expect(def.detailRows![0]!.cells[0]!.backcolor).toBe(mode === 'solid' ? '#FFFFFF' : mode === 'none' ? null : undefined)
+        }
+    })
+
+    it('preserves disabled sides and all-null cell overrides over column rules through JSON', () => {
+        const template = createDefaultTemplate()
+        const table = createDefaultElement('grid', 'table', 0, 0, 220, 100)
+        const rows = getTableSectionRows(table, 'detail')
+        const none = { top: null, bottom: null, left: null, right: null }
+        const columns = getTableColumns(table)
+        const rule = { width: 2, color: '#123456', style: 'solid' as const }
+        columns[0]!.style.border = { ...none, bottom: rule }
+        rows[0]!.cells[0]!.style = { ...rows[0]!.cells[0]!.style, border: none }
+        const updated = { ...table, ...updateTableChildren(table, { columns, detailRows: rows }) }
+        template.bands.find(b => b.type === 'detail')!.elements = [updated]
+        const normalized = normalizeTemplate(JSON.parse(JSON.stringify(template)))
+        const restored = normalized.bands.find(b => b.type === 'detail')!.elements[0]!
+        expect(getTableSectionRows(restored, 'detail')[0]!.cells[0]!.style.border).toEqual(none)
+        expect(getTableColumns(restored)[0]!.style.border).toEqual(getTableColumns(updated)[0]!.style.border)
+        const converted = convertEditorTemplateToCore(normalized).bands.details![0]!.elements![0]!
+        expect(converted.type).toBe('table')
+        if (converted.type === 'table') {
+            expect(converted.columns[0]!.style!.border!.bottom).toEqual(rule)
+            expect(converted.detailRows![0]!.cells[0]!.border).toEqual(none)
+        }
+    })
+
     // Verify legacy flat table properties migrate into the children-tree structure on normalize
     it('normalizes persisted table structure (migration from old format)', () => {
         const raw = {

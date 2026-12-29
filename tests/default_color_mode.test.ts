@@ -3,6 +3,7 @@
 // existing artwork keep their original color forms.
 
 import { describe, expect, it } from 'vitest'
+import { getTableColumns, getTableSectionRows, tableBackground } from '../src/app/[lang]/editor/table_editor_model'
 import {
     applyDefaultColorMode,
     createDefaultElement,
@@ -17,6 +18,23 @@ function getBandElements(state: State, bandId: string): TemplateElement[] {
 }
 
 describe('applyDefaultColorMode', () => {
+    it('keeps table backgrounds inherited when converting new cells and columns to CMYK', () => {
+        const table = applyDefaultColorMode(createDefaultElement('t', 'table', 0, 0, 200, 80), 'cmyk')
+        const cell = getTableSectionRows(table, 'detail')[0]!.cells[0]!.style
+        expect(tableBackground(getTableColumns(table)[0]!.style)).toBeUndefined()
+        expect(tableBackground(cell)).toBeUndefined()
+        expect(cell.forecolor).toBe('cmyk(0,0,0,100)')
+        expect(cell.border.bottom!.color).toBe('cmyk(0,0,0,100)')
+        expect(cell.border.left).toBeNull()
+    })
+
+    it('converts form borders without assigning a background to an unpainted field', () => {
+        const form = createDefaultElement('f', 'formField', 0, 0, 80, 30)
+        const result = applyDefaultColorMode(form, 'cmyk')
+        expect(result.formFieldBackgroundColor).toBe('')
+        expect(result.formFieldBorderColor).toBe('cmyk(0,0,0,40)')
+    })
+
     it('rgb mode keeps the element untouched', () => {
         const element = createDefaultElement('el1', 'staticText', 0, 0, 100, 20)
         expect(applyDefaultColorMode(element, 'rgb')).toBe(element)

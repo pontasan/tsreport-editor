@@ -13,10 +13,10 @@ import {
 } from 'tsreport-core'
 import type { FontResource } from './font_loader'
 import type { ReportTemplate, TemplateElement, TableRow } from './reducer'
-import { getTableColumns, getTableSectionRows } from './table_editor_model'
+import { getTableColumns, getTableSectionRows, tableBackground } from './table_editor_model'
 import { resolveEditorCanvasImage, resolveEditorWorkspacePath, type EditorCurrentFile } from './resource_resolver'
 import { type OpenReportTemplate } from './subreport_support'
-import { convertEditorTemplateToCore } from './template_converter'
+import { convertEditorTemplateToCore, convertShapeStroke } from './template_converter'
 import { dirnamePosix } from '@/lib/common/utils/workspace_path'
 import { buildRenderPathArrays } from './path_model'
 import type { Band } from './reducer'
@@ -554,7 +554,7 @@ function estimateElementRenderHeight(
 export function getElementCanvasOverflowPadding(element: TemplateElement): number {
     if (element.kind === 'line') return Math.max(0, element.lineWidth * 0.5)
     if (element.kind === 'rectangle' || element.kind === 'ellipse' || element.kind === 'path') {
-        return Math.max(0, element.strokeWidth * 0.5)
+        return element.stroke === '' ? 0 : Math.max(0, element.strokeWidth * 0.5)
     }
     return 0
 }
@@ -668,16 +668,6 @@ function convertTableBorderForPreview(element: TemplateElement) {
     }
 }
 
-function convertTableCellBorderForPreview(border: TemplateElement['style']['border']) {
-    if (border.top === null && border.bottom === null && border.left === null && border.right === null) return undefined
-    return {
-        top: border.top !== null ? { width: border.top.width, color: border.top.color, style: border.top.style } : null,
-        bottom: border.bottom !== null ? { width: border.bottom.width, color: border.bottom.color, style: border.bottom.style } : null,
-        left: border.left !== null ? { width: border.left.width, color: border.left.color, style: border.left.style } : null,
-        right: border.right !== null ? { width: border.right.width, color: border.right.color, style: border.right.style } : null,
-    }
-}
-
 function cellExpressionToTextAndExpression(expression: string): { text?: string, expression?: string } {
     const trimmed = expression.trim()
     if (trimmed.length >= 2 && trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"') {
@@ -711,7 +701,7 @@ function convertCellStyleForPreview(style: TableRow['cells'][number]['style']): 
         hAlign: style.hAlign,
         vAlign: style.vAlign,
         rotation: style.rotation || undefined,
-        backcolor: style.backcolor !== '#FFFFFF' ? style.backcolor : undefined,
+        backcolor: tableBackground(style),
         forecolor: style.forecolor,
         fontId: style.fontFamily,
         fontSize: style.fontSize,
@@ -732,7 +722,7 @@ function convertCellStyleForPreview(style: TableRow['cells'][number]['style']): 
         outlineText: style.outlineText || undefined,
         padding: style.padding,
         opacity: style.opacity < 1 ? style.opacity : undefined,
-        border: convertTableCellBorderForPreview(style.border),
+        border: style.border,
     }
 }
 
@@ -1072,7 +1062,7 @@ export function buildRenderNodes(
             buildLineNodes(nodes, element)
             break
         case 'rectangle': {
-            const rect: RenderRect = { type: 'rect', x: 0, y: 0, width: w, height: h, stroke: element.stroke, strokeWidth: element.strokeWidth }
+            const rect: RenderRect = { type: 'rect', x: 0, y: 0, width: w, height: h, stroke: convertShapeStroke(element) ?? undefined, strokeWidth: element.strokeWidth }
             rect.fill = buildShapeRenderFill(element)
             const cornerRadii = getRectangleCornerRadii(element)
             if (cornerRadii !== undefined) {
@@ -1090,7 +1080,7 @@ export function buildRenderNodes(
             break
         }
         case 'ellipse': {
-            const ell: RenderEllipse = { type: 'ellipse', cx: w / 2, cy: h / 2, rx: w / 2, ry: h / 2, stroke: element.stroke, strokeWidth: element.strokeWidth }
+            const ell: RenderEllipse = { type: 'ellipse', cx: w / 2, cy: h / 2, rx: w / 2, ry: h / 2, stroke: convertShapeStroke(element) ?? undefined, strokeWidth: element.strokeWidth }
             ell.fill = buildShapeRenderFill(element)
             nodes.push(ell)
             break
@@ -1103,7 +1093,7 @@ export function buildRenderNodes(
                 coords: arrays.coords,
                 fill: buildPathRenderFill(element),
                 fillOpacity: element.pathFillOpacity,
-                stroke: element.stroke,
+                stroke: convertShapeStroke(element) ?? undefined,
                 strokeWidth: element.strokeWidth,
                 strokeOpacity: element.pathStrokeOpacity,
                 strokeDasharray: element.pathStrokeDash.length > 0 ? element.pathStrokeDash : undefined,
@@ -1274,7 +1264,6 @@ function buildShapeRenderFill(element: TemplateElement): RenderRect['fill'] {
         if (element.shapeComplexFill === null) throw new Error('図形要素のPDF特殊色定義がありません')
         return element.shapeComplexFill
     }
-    if (element.shapeFillType !== 'none' && element.shapeFillType !== 'solid' && element.shapeFillType !== 'linear' && element.shapeFillType !== 'radial') return element.fill || undefined
     if (element.shapeFillType === 'none') return undefined
     if (element.shapeFillType === 'solid') return element.shapeFillColor
     if (element.shapeFillType === 'linear') {

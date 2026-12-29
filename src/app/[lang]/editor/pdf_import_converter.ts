@@ -201,12 +201,12 @@ function rewriteCoreImageSources(elements: ElementDef[], sourceMap: Map<string, 
             }
             case 'rectangle':
             case 'ellipse':
-                return { ...element, fill: rewriteFillImageSources(element.fill, sourceMap) }
+                return { ...element, fill: element.fill === null ? null : rewriteFillImageSources(element.fill, sourceMap) }
             case 'path':
                 return {
                     ...element,
-                    fill: rewriteFillImageSources(element.fill, sourceMap),
-                    stroke: rewriteFillImageSources(element.stroke, sourceMap),
+                    fill: element.fill === null ? null : rewriteFillImageSources(element.fill, sourceMap),
+                    stroke: element.stroke === null ? null : rewriteFillImageSources(element.stroke, sourceMap),
                 }
             case 'frame': {
                 const children = element.elements === undefined
@@ -725,8 +725,8 @@ function compactCoreElementMeshes(element: ElementDef): ElementDef {
         const stroke = element.stroke
         return {
             ...element,
-            fill: typeof fill === 'object' && fill.type === 'meshGradient' ? compactMeshFill(fill) : fill,
-            stroke: typeof stroke === 'object' && stroke.type === 'meshGradient' ? compactMeshFill(stroke) : stroke,
+            fill: fill !== null && typeof fill === 'object' && fill.type === 'meshGradient' ? compactMeshFill(fill) : fill,
+            stroke: stroke !== null && typeof stroke === 'object' && stroke.type === 'meshGradient' ? compactMeshFill(stroke) : stroke,
         }
     }
     if (element.type === 'frame') {
@@ -816,8 +816,8 @@ function scaleViewBoxSubpaths(subpaths: PathSubpath[], viewBox: [number, number,
     })
 }
 
-function applyShapeFill(element: TemplateElement, fill: FillDef | undefined): void {
-    if (fill === undefined) {
+function applyShapeFill(element: TemplateElement, fill: FillDef | null | undefined): void {
+    if (fill == null || fill === '') {
         element.fill = ''
         element.shapeFillType = 'none'
         return
@@ -840,8 +840,8 @@ function applyShapeFill(element: TemplateElement, fill: FillDef | undefined): vo
     applyGradientFill(element, fill, 'shape')
 }
 
-function applyPathFill(element: TemplateElement, fill: FillDef | undefined): void {
-    if (fill === undefined) {
+function applyPathFill(element: TemplateElement, fill: FillDef | null | undefined): void {
+    if (fill == null || fill === '') {
         element.pathFillType = 'none'
         return
     }
@@ -954,8 +954,8 @@ function applyGradientFill(element: TemplateElement, fill: GradientDef, target: 
  * for "no stroke" is an empty color. Filling in a default black stroke would
  * outline every imported glyph path and fatten the artwork.
  */
-function applyImportedStroke(converted: TemplateElement, stroke: string | undefined, strokeWidth: number | undefined): void {
-    if (stroke === undefined || stroke === '') {
+function applyImportedStroke(converted: TemplateElement, stroke: string | null | undefined, strokeWidth: number | undefined): void {
+    if (stroke == null || stroke === '') {
         converted.stroke = ''
         converted.strokeWidth = 0
         return
@@ -964,8 +964,9 @@ function applyImportedStroke(converted: TemplateElement, stroke: string | undefi
     converted.strokeWidth = strokeWidth ?? 1
 }
 
-function firstGradientColor(fill: FillDef | undefined): string | undefined {
-    if (fill === undefined || typeof fill === 'string') return fill
+function firstGradientColor(fill: FillDef | null | undefined): string | undefined {
+    if (fill == null) return undefined
+    if (typeof fill === 'string') return fill
     if (fill.type === 'meshGradient') return fill.patches?.[0]?.colors[0] ?? fill.triangles?.[0]?.colors[0] ?? fill.lattice?.colors[0]
     if (fill.type === 'functionShading') return undefined
     if (fill.type === 'tilingPattern') return undefined

@@ -607,8 +607,8 @@ export namespace McpLogic {
         }
     }
 
-    // Validates an editor template object. Returns validation error messages;
-    // an empty array means the template is valid.
+    // Validate a normalized copy. Full saves and patches preserve the supplied
+    // sparse JSON, including omitted properties and legacy paint values.
     export function validateTemplateObject(template: Record<string, unknown>): string[] {
         if (!Array.isArray(template.bands)) {
             return ['テンプレートに bands 配列がありません。エディタテンプレート形式のJSONを指定してください。']

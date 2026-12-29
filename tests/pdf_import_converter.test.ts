@@ -31,6 +31,23 @@ function findGroupWithOpacity(nodes: Array<{ type: string, opacity?: number, chi
 }
 
 describe('pdf import converter', () => {
+    it('preserves explicitly absent shape paints through import and re-export', () => {
+        const base = { x: 0, y: 0, width: 20, height: 20, fill: null, stroke: null }
+        const page: ImportedPage = {
+            width: 100, height: 50, fonts: [], styles: [], images: {},
+            elements: [
+                { ...base, type: 'rectangle' }, { ...base, type: 'ellipse' },
+                { ...base, type: 'path', d: 'M0 0 L20 20' },
+            ],
+        }
+        const converted = convertImportedPageToEditorElements(compactImportedPageMeshes(page), 1, {})
+        const template = createDefaultTemplate()
+        template.bands.find(b => b.type === 'detail')!.elements = converted.elements
+        const elements = convertEditorTemplateToCore(template).bands.details![0]!.elements!
+        expect(elements).toHaveLength(3)
+        for (const element of elements) expect(element).toMatchObject({ fill: null, stroke: null })
+    })
+
     it('retains shared PDF vectors without materializing editor anchors', () => {
         const source = {
             definitions: [{ commands: [0, 1, 1, 3], coords: [0, 0, 10, 0, 10, 10] }],

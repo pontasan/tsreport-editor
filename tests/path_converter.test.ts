@@ -1,8 +1,76 @@
 import { describe, expect, it } from 'vitest'
 import { convertEditorTemplateToCore } from '../src/app/[lang]/editor/template_converter'
-import { createDefaultElement, createDefaultTemplate } from '../src/app/[lang]/editor/reducer'
+import { createDefaultElement, createDefaultTemplate, defaultState, normalizeTemplate, reducer, type ReportTemplate } from '../src/app/[lang]/editor/reducer'
 
 describe('path converter', () => {
+    it('keeps absent form colors, solid fills and partial borders out of the color picker', () => {
+        const template = normalizeTemplate({
+            bands: [{ type: 'detail', height: 50, elements: [
+                { kind: 'formField', formFieldBorderColor: 'transparent', formFieldBackgroundColor: 'transparent' },
+                { kind: 'path', pathFillType: 'solid', pathFillColor: '' },
+                { kind: 'rectangle', shapeFillType: 'solid', shapeFillColor: '' },
+                { kind: 'staticText', style: { border: { top: { width: 1, color: '#123456' } } } },
+            ] }],
+        } as ReportTemplate)
+        const elements = template.bands.find(b => b.type === 'detail')!.elements
+        expect(elements[0]).toMatchObject({ formFieldBorderColor: '', formFieldBackgroundColor: '' })
+        expect(elements[1]!.pathFillType).toBe('none')
+        expect(elements[2]!.shapeFillType).toBe('none')
+        expect(convertEditorTemplateToCore(template).bands.details![0]!.elements).toMatchObject([
+            { borderColor: undefined, backgroundColor: undefined },
+            { fill: null }, { fill: null },
+            { border: { top: { width: 1, color: '#123456' }, left: null, bottom: null, right: null } },
+        ])
+    })
+
+    it.each(['rectangle', 'ellipse', 'path'] as const)('keeps %s stroke absence distinct from foreground inheritance', (kind) => {
+        const template = createDefaultTemplate()
+        const el = createDefaultElement('shape', kind, 0, 0, 50, 30)
+        el.stroke = ''
+        el.style.forecolor = '#AABBCC'
+        template.bands.find(b => b.type === 'detail')!.elements.push(el)
+        const converted = convertEditorTemplateToCore(template).bands.details![0]!.elements![0]!
+        expect(converted).toMatchObject({ forecolor: '#AABBCC', stroke: null })
+    })
+
+    it('normalizes pasted child paint on the copy and retains gradients', () => {
+        const frame = createDefaultElement('frame', 'frame', 0, 0, 100, 50)
+        const child = createDefaultElement('rect', 'rectangle', 0, 0, 100, 50)
+        child.stroke = 'transparent'
+        child.shapeFillType = 'linear'
+        child.shapeFillColor = 'transparent'
+        frame.children = [child]
+        const state = reducer(defaultState(), { type: 'PASTE_ELEMENTS', payload: { bandId: 'band_detail', elements: [frame] } })
+        const pasted = state.template.bands.find(b => b.id === 'band_detail')!.elements[0]!.children[0]!
+        expect(pasted).toMatchObject({ stroke: '', shapeFillType: 'linear', shapeGradient: child.shapeGradient })
+        expect(child.stroke).toBe('transparent')
+        expect(pasted.id).not.toBe(state.template.bands.find(b => b.id === 'band_detail')!.elements[0]!.id)
+        child.shapeGradient.stops[0]!.color = 'transparent'
+        expect(() => reducer(defaultState(), {
+            type: 'PASTE_ELEMENTS', payload: { bandId: 'band_detail', elements: [frame] },
+        })).toThrow('shapeGradient.stops.color')
+    })
+
+    it('normalizes legacy and saved transparent fills without changing explicit paint or stroke colors', () => {
+        const template = normalizeTemplate({
+            bands: [{ type: 'detail', height: 50, elements: [
+                { kind: 'rectangle', fill: 'transparent' },
+                { kind: 'ellipse', fill: 'transparent', shapeFillColor: '#8899AA' },
+                { kind: 'ellipse', fill: 'transparent', shapeFillType: 'solid', shapeFillColor: 'transparent', stroke: 'cmyk(0,0,0,100)' },
+                { kind: 'rectangle', fill: 'transparent', shapeFillType: 'solid', shapeFillColor: '#123456', stroke: '' },
+                { kind: 'path', pathFillType: 'solid', pathFillColor: 'transparent', stroke: 'spot(Ink,0,0,0,100)', pathStrokeOpacity: 0 },
+            ] }],
+        } as ReportTemplate)
+        const elements = convertEditorTemplateToCore(template).bands.details![0]!.elements
+        expect(elements).toMatchObject([
+            { type: 'rectangle', fill: null, stroke: '#000000' },
+            { type: 'ellipse', fill: null, stroke: '#000000' },
+            { type: 'ellipse', fill: null, stroke: 'cmyk(0,0,0,100)' },
+            { type: 'rectangle', fill: '#123456', stroke: null },
+            { type: 'path', fill: null, stroke: 'spot(Ink,0,0,0,100)', strokeOpacity: 0 },
+        ])
+    })
+
     it('converts editor path elements into core PathDef', () => {
         const template = createDefaultTemplate()
         const detailBand = template.bands.find(function (band) { return band.type === 'detail' })!

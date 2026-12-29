@@ -12,7 +12,7 @@ import type {
     StaticTextDef,
     TilingPatternDef,
 } from 'tsreport-core'
-import { materializePdfSourceVector } from 'tsreport-core'
+import { isPrintColor, materializePdfSourceVector } from 'tsreport-core'
 
 export type TabStopDef = NonNullable<StaticTextDef['tabStops']>[number]
 import { convertColorToMode } from './color_input_util'
@@ -20,7 +20,7 @@ import { convertColorToMode } from './color_input_util'
 
 import { DisplayUnit, UnitUtils } from '@/lib/common/utils/unit_utils'
 import { DEFAULT_FONT_ID, MATH_FONT_ID } from '@/lib/common/font_ids'
-import { applyParentFitToBandElements } from './table_editor_model'
+import { applyParentFitToBandElements, tableBackground } from './table_editor_model'
 import { createRectanglePath, pathArraysToSubpaths, type PathSubpath } from './path_model'
 
 // =====================================
@@ -144,6 +144,7 @@ export type ElementStyle = {
 }
 
 export type TableCellStyle = {
+    backcolorMode?: 'inherit' | 'none' | 'solid',
     hAlign: 'left' | 'center' | 'right',
     vAlign: 'top' | 'middle' | 'bottom',
     rotation: 0 | 90 | 180 | 270,
@@ -841,7 +842,7 @@ export const PAGE_SIZES: Record<string, { width: number, height: number }> = {
 /**
  * Converts the color fields of a newly created element (and its children)
  * to the account's default color mode. Only #hex values convert — print
- * colors, '' (no stroke) and 'transparent' stay untouched. Paste/duplicate
+ * colors and empty optional colors stay untouched. Paste/duplicate
  * flows do not pass through here, so existing artwork keeps its colors.
  */
 export function applyDefaultColorMode(element: TemplateElement, mode: 'rgb' | 'cmyk'): TemplateElement {
@@ -855,18 +856,30 @@ export function applyDefaultColorMode(element: TemplateElement, mode: 'rgb' | 'c
     const convBorderSide = function <T extends { color: string } | null>(side: T): T {
         return side === null ? side : { ...side, color: conv(side.color) }
     }
+    const convBorder = function (border: Border): Border {
+        return {
+            top: convBorderSide(border.top),
+            bottom: convBorderSide(border.bottom),
+            left: convBorderSide(border.left),
+            right: convBorderSide(border.right),
+        }
+    }
+    const convTableStyle = function (style: TableCellStyle): TableCellStyle {
+        return {
+            ...style,
+            backcolorMode: style.backcolorMode ?? (tableBackground(style) === undefined ? 'inherit' : 'solid'),
+            backcolor: conv(style.backcolor),
+            forecolor: conv(style.forecolor),
+            border: convBorder(style.border),
+        }
+    }
     return {
         ...element,
         style: {
             ...element.style,
             forecolor: conv(element.style.forecolor),
             backcolor: conv(element.style.backcolor),
-            border: {
-                top: convBorderSide(element.style.border.top),
-                bottom: convBorderSide(element.style.border.bottom),
-                left: convBorderSide(element.style.border.left),
-                right: convBorderSide(element.style.border.right),
-            },
+            border: convBorder(element.style.border),
         },
         lineColor: conv(element.lineColor),
         shapeFillColor: conv(element.shapeFillColor),
@@ -875,9 +888,13 @@ export function applyDefaultColorMode(element: TemplateElement, mode: 'rgb' | 'c
         pathFillColor: conv(element.pathFillColor),
         pathGradient: { ...element.pathGradient, stops: convStops(element.pathGradient.stops) },
         mathColor: conv(element.mathColor),
+        formFieldBorderColor: conv(element.formFieldBorderColor),
+        formFieldBackgroundColor: conv(element.formFieldBackgroundColor),
         crosstabBorderColor: conv(element.crosstabBorderColor),
+        tableCellStyle: element.kind === 'tableCell' || element.kind === 'tableColumn'
+            ? convTableStyle(element.tableCellStyle) : element.tableCellStyle,
         tableColumns: element.tableColumns.map(function (column) {
-            return { ...column, style: { ...column.style, forecolor: conv(column.style.forecolor), backcolor: conv(column.style.backcolor) } }
+            return { ...column, style: convTableStyle(column.style) }
         }),
         children: element.children.map(function (child) { return applyDefaultColorMode(child, mode) }),
     }
@@ -1179,11 +1196,21 @@ function defaultTableBorderSide(): BorderSide {
     return { width: 0.5, color: '#000000', style: 'solid' }
 }
 
-function normalizeBorderSide(raw: unknown): BorderSide | null {
-    if (raw === null || raw === undefined) return null
+// Only actual colors belong in ColorInput. Absence is represented by the
+// enclosing paint, border or mode property before reaching this point.
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+
+function requireColor(value: string, field: string): string {
+    if (HEX_COLOR.test(value.trim()) || isPrintColor(value)) return value
+    throw new Error(`${field}: 色の指定が不正です (${JSON.stringify(value)})`)
+}
+
+function normalizeBorderSide(raw: unknown, table = false): BorderSide | null {
+    if (raw === undefined) return table ? defaultTableBorderSide() : null
+    if (raw === null) return null
     const obj = raw as Record<string, unknown>
-    if (typeof obj.width !== 'number' || typeof obj.color !== 'string') return null
-    return { width: obj.width, color: obj.color, style: typeof obj.style === 'string' ? obj.style as BorderSide['style'] : 'solid' }
+    if (typeof obj.width !== 'number' || typeof obj.color !== 'string') throw new Error('罫線の width と color を指定してください')
+    return { width: obj.width, color: requireColor(obj.color, 'border.color'), style: typeof obj.style === 'string' ? obj.style as BorderSide['style'] : 'solid' }
 }
 
 function normalizeStyle(raw: Record<string, unknown>): ElementStyle {
@@ -1197,17 +1224,17 @@ function normalizeStyle(raw: Record<string, unknown>): ElementStyle {
         italic: typeof raw.italic === 'boolean' ? raw.italic : d.italic,
         underline: typeof raw.underline === 'boolean' ? raw.underline : d.underline,
         strikethrough: typeof raw.strikethrough === 'boolean' ? raw.strikethrough : d.strikethrough,
-        forecolor: typeof raw.forecolor === 'string' ? raw.forecolor : d.forecolor,
-        backcolor: typeof raw.backcolor === 'string' ? raw.backcolor : d.backcolor,
+        forecolor: typeof raw.forecolor === 'string' ? requireColor(raw.forecolor, 'style.forecolor') : d.forecolor,
+        backcolor: typeof raw.backcolor === 'string' ? requireColor(raw.backcolor, 'style.backcolor') : d.backcolor,
         mode: raw.mode === 'opaque' ? 'opaque' : raw.mode === 'transparent' ? 'transparent' : d.mode,
         hAlign: typeof raw.hAlign === 'string' ? raw.hAlign as ElementStyle['hAlign'] : d.hAlign,
         vAlign: typeof raw.vAlign === 'string' ? raw.vAlign as ElementStyle['vAlign'] : d.vAlign,
         rotation: typeof raw.rotation === 'number' ? raw.rotation as ElementStyle['rotation'] : d.rotation,
         border: border !== undefined && border !== null ? {
-            top: border.top as ElementStyle['border']['top'],
-            bottom: border.bottom as ElementStyle['border']['bottom'],
-            left: border.left as ElementStyle['border']['left'],
-            right: border.right as ElementStyle['border']['right'],
+            top: normalizeBorderSide(border.top),
+            bottom: normalizeBorderSide(border.bottom),
+            left: normalizeBorderSide(border.left),
+            right: normalizeBorderSide(border.right),
         } : { top: null, bottom: null, left: null, right: null },
         padding: padding !== undefined && padding !== null ? {
             top: typeof padding.top === 'number' ? padding.top : d.padding.top,
@@ -1236,8 +1263,9 @@ function normalizeTableCellStyle(raw: Record<string, unknown> | undefined): Tabl
         hAlign: typeof raw?.hAlign === 'string' ? raw.hAlign as TableCellStyle['hAlign'] : DEFAULT_TABLE_CELL_STYLE.hAlign,
         vAlign: typeof raw?.vAlign === 'string' ? raw.vAlign as TableCellStyle['vAlign'] : DEFAULT_TABLE_CELL_STYLE.vAlign,
         rotation: typeof raw?.rotation === 'number' ? raw.rotation as TableCellStyle['rotation'] : DEFAULT_TABLE_CELL_STYLE.rotation,
-        backcolor: typeof raw?.backcolor === 'string' ? raw.backcolor : DEFAULT_TABLE_CELL_STYLE.backcolor,
-        forecolor: typeof raw?.forecolor === 'string' ? raw.forecolor : DEFAULT_TABLE_CELL_STYLE.forecolor,
+        backcolorMode: raw?.backcolorMode === 'inherit' || raw?.backcolorMode === 'none' || raw?.backcolorMode === 'solid' ? raw.backcolorMode : undefined,
+        backcolor: typeof raw?.backcolor === 'string' ? requireColor(raw.backcolor, 'table.backcolor') : DEFAULT_TABLE_CELL_STYLE.backcolor,
+        forecolor: typeof raw?.forecolor === 'string' ? requireColor(raw.forecolor, 'table.forecolor') : DEFAULT_TABLE_CELL_STYLE.forecolor,
         fontFamily: typeof raw?.fontFamily === 'string' ? raw.fontFamily : typeof raw?.fontId === 'string' ? raw.fontId as string : DEFAULT_TABLE_CELL_STYLE.fontFamily,
         fontSize: typeof raw?.fontSize === 'number' ? raw.fontSize : DEFAULT_TABLE_CELL_STYLE.fontSize,
         bold: typeof raw?.bold === 'boolean' ? raw.bold : DEFAULT_TABLE_CELL_STYLE.bold,
@@ -1258,10 +1286,10 @@ function normalizeTableCellStyle(raw: Record<string, unknown> | undefined): Tabl
         outlineText: typeof raw?.outlineText === 'boolean' ? raw.outlineText : DEFAULT_TABLE_CELL_STYLE.outlineText,
         padding: typeof raw?.padding === 'number' ? raw.padding : DEFAULT_TABLE_CELL_STYLE.padding,
         border: border !== undefined && border !== null ? {
-            top: normalizeBorderSide(border.top) ?? defaultTableBorderSide(),
-            bottom: normalizeBorderSide(border.bottom) ?? defaultTableBorderSide(),
-            left: normalizeBorderSide(border.left) ?? defaultTableBorderSide(),
-            right: normalizeBorderSide(border.right) ?? defaultTableBorderSide(),
+            top: normalizeBorderSide(border.top, true),
+            bottom: normalizeBorderSide(border.bottom, true),
+            left: normalizeBorderSide(border.left, true),
+            right: normalizeBorderSide(border.right, true),
         } : {
             top: defaultTableBorderSide(),
             bottom: defaultTableBorderSide(),
@@ -1426,7 +1454,7 @@ function normalizePathGradient(value: Record<string, unknown> | undefined, defau
             const s = stop as Record<string, unknown>
             return {
                 offset: typeof s.offset === 'number' ? s.offset : 0,
-                color: typeof s.color === 'string' ? s.color : '#000000',
+                color: typeof s.color === 'string' ? requireColor(s.color, 'pathGradient.stops.color') : '#000000',
                 opacity: typeof s.opacity === 'number' ? s.opacity : undefined,
             }
         })
@@ -1452,7 +1480,7 @@ function normalizeShapeGradient(value: Record<string, unknown> | undefined, defa
             const s = stop as Record<string, unknown>
             return {
                 offset: typeof s.offset === 'number' ? s.offset : 0,
-                color: typeof s.color === 'string' ? s.color : '#000000',
+                color: typeof s.color === 'string' ? requireColor(s.color, 'shapeGradient.stops.color') : '#000000',
                 opacity: typeof s.opacity === 'number' ? s.opacity : undefined,
             }
         })
@@ -1499,6 +1527,30 @@ function scalePathSubpaths(subpaths: PathSubpath[], oldWidth: number, oldHeight:
     })
 }
 
+// Older templates and clipboard data used 'transparent' for absent paint.
+function normalizeElementPaint(element: TemplateElement): void {
+    if (element.stroke === 'transparent') element.stroke = ''
+    if (element.formFieldBorderColor === 'transparent') element.formFieldBorderColor = ''
+    if (element.formFieldBackgroundColor === 'transparent') element.formFieldBackgroundColor = ''
+    if (element.fill === 'transparent') element.fill = ''
+    if (element.shapeFillColor === 'transparent' || element.shapeFillColor === '') {
+        if (element.shapeFillType === 'solid') element.shapeFillType = 'none'
+        element.shapeFillColor = DEFAULT_ELEMENT.shapeFillColor
+    }
+    if (element.pathFillColor === 'transparent' || element.pathFillColor === '') {
+        if (element.pathFillType === 'solid') element.pathFillType = 'none'
+        element.pathFillColor = DEFAULT_ELEMENT.pathFillColor
+    }
+    if (element.stroke !== '') requireColor(element.stroke, 'stroke')
+    if (element.formFieldBorderColor !== '') requireColor(element.formFieldBorderColor, 'formFieldBorderColor')
+    if (element.formFieldBackgroundColor !== '') requireColor(element.formFieldBackgroundColor, 'formFieldBackgroundColor')
+    requireColor(element.shapeFillColor, 'shapeFillColor')
+    requireColor(element.pathFillColor, 'pathFillColor')
+    requireColor(element.lineColor, 'lineColor')
+    requireColor(element.mathColor, 'mathColor')
+    requireColor(element.crosstabBorderColor, 'crosstabBorderColor')
+}
+
 function normalizeElement(raw: Record<string, unknown>): TemplateElement {
     const d = DEFAULT_ELEMENT
     const kind = typeof raw.kind === 'string' ? raw.kind as ElementKind : d.kind
@@ -1525,7 +1577,7 @@ function normalizeElement(raw: Record<string, unknown>): TemplateElement {
     const rawFill = typeof raw.fill === 'string' ? raw.fill : ''
     const shapeFillType = typeof raw.shapeFillType === 'string'
         ? raw.shapeFillType as TemplateElement['shapeFillType']
-        : (rawFill !== '' ? 'solid' : d.shapeFillType)
+        : (rawFill !== '' && rawFill !== 'transparent' ? 'solid' : d.shapeFillType)
     const shapeFillColor = typeof raw.shapeFillColor === 'string'
         ? raw.shapeFillColor
         : (rawFill !== '' ? rawFill : d.shapeFillColor)
@@ -1683,6 +1735,8 @@ function normalizeElement(raw: Record<string, unknown>): TemplateElement {
         fitParentVertical: typeof raw.fitParentVertical === 'boolean' ? raw.fitParentVertical : d.fitParentVertical,
         children,
     }
+
+    normalizeElementPaint(element)
 
     // Migrate old flat table properties to the new children tree format.
     if (kind === 'table' && element.children.length === 0) {
@@ -2624,16 +2678,16 @@ function reducerCore(state: State, action: ActionType): State {
         case 'PASTE_ELEMENTS': {
             const { bandId, elements } = action.payload
             let counter = state.elementIdCounter
-            function reassignIds(els: TemplateElement[]): TemplateElement[] {
-                const result: TemplateElement[] = new Array(els.length)
+            function reassignIds(els: TemplateElement[]): void {
                 for (let i = 0; i < els.length; i++) {
                     const el = els[i]
-                    result[i] = { ...el, id: `el_${counter}`, children: reassignIds(el.children) }
-                    counter++
+                    el.id = `el_${counter++}`
+                    reassignIds(el.children)
                 }
-                return result
             }
-            const newElements = reassignIds(elements)
+            // Clipboard JSON follows the same recursive input contract as a report.
+            const newElements = elements.map(normalizeElement)
+            reassignIds(newElements)
             const newIds = newElements.map(function (el) { return el.id })
             return {
                 ...state,

@@ -9,7 +9,7 @@ import { Action, type JsonFileInfo } from './action'
 import { FontEntry } from './font_loader'
 import SelectDropdown from './select_dropdown'
 import { ColorInput } from './color_input'
-import { displayHexOf } from './color_input_util'
+import { convertColorToMode, displayHexOf } from './color_input_util'
 import styles from './property_panel.module.css'
 import type { EditorCurrentFile } from './resource_resolver'
 import {
@@ -47,6 +47,7 @@ import {
     getTableSectionRows,
     setTableColumns,
     setTableSectionRows,
+    tableBackground,
     updateTableCell,
     updateTableCellStyle,
     updateTableCellSpan,
@@ -782,7 +783,8 @@ function ElementProperties(props: {
     const updateStyle = (s: Partial<ElementStyle>) => Action.updateElementStyle(dispatch, elementId, bandId, s)
 
     const isText = element.kind === 'staticText' || element.kind === 'textField'
-    const supportsStyleBorder = element.kind !== 'line' && element.kind !== 'rectangle' && element.kind !== 'ellipse'
+    const supportsStyleBorder = element.kind !== 'line' && element.kind !== 'rectangle' && element.kind !== 'ellipse' && element.kind !== 'path'
+    const paintKey = JSON.stringify([currentFile?.workspace, currentFile?.path, elementId])
     // Hide the parent table's basic properties while a table-internal selection is active
     const hideParentProps = element.kind === 'table' && state.tableSelection !== null
 
@@ -940,11 +942,15 @@ function ElementProperties(props: {
                 {element.kind === 'line' && renderLineProperties(element, elementId, bandId, dispatch)}
                 {(element.kind === 'rectangle' || element.kind === 'ellipse') && renderShapeProperties(element, elementId, bandId, dispatch)}
                 {element.kind === 'path' && renderPathProperties(element, elementId, bandId, dispatch, state.pathEditing)}
+                {(element.kind === 'rectangle' || element.kind === 'ellipse' || element.kind === 'path') && (
+                    <StrokeProperties key={paintKey}
+                        element={element} updateProp={updateProp} defaultColorMode={state.defaultColorMode} />
+                )}
                 {element.kind === 'image' && renderImageProperties(element, elementId, bandId, dispatch, hyperlinkOpen, setHyperlinkOpen)}
                 {element.kind === 'svg' && renderSvgProperties(element, elementId, bandId, dispatch)}
                 {element.kind === 'barcode' && renderBarcodeProperties(element, elementId, bandId, dispatch)}
                 {element.kind === 'math' && renderMathProperties(element, elementId, bandId, dispatch)}
-                {element.kind === 'formField' && renderFormFieldProperties(element, elementId, bandId, dispatch)}
+                {element.kind === 'formField' && renderFormFieldProperties(element, elementId, bandId, dispatch, paintKey, state.defaultColorMode)}
                 {element.kind === 'break' && renderBreakProperties(element, elementId, bandId, dispatch)}
                 {element.kind === 'subreport' && renderSubreportProperties(
                     element,
@@ -1841,18 +1847,6 @@ function renderShapeProperties(
                     {renderGradientStopsEditor(element.shapeGradient.stops, function (stops) { updateShapeGradient({ stops }) }, 'shape.gradientStops')}
                 </>
             )}
-            <div className={styles.subHeader}>線</div>
-            <div className={styles.row}>
-                <div className={styles.field} data-help="shape.stroke">
-                    <label className={styles.label}>枠線色</label>
-                    <ColorInput value={element.stroke} onChange={(color) => updateProp({ stroke: color })} />
-                </div>
-            </div>
-            <div className={styles.field} data-help="shape.strokeWidth">
-                <label className={styles.label}>枠線幅 (pt)</label>
-                <CmnInputText className={styles.input} value={NumberUtils.formatNumber(element.strokeWidth, 1)}
-                    onBlur={(e) => updateProp({ strokeWidth: NumberUtils.parseNumber(e.target.value) })} />
-            </div>
         </div>
     )
 }
@@ -1979,13 +1973,6 @@ function renderPathProperties(
         })
     }
 
-    function setDashPreset(value: string) {
-        if (value === 'solid') updateProp({ pathStrokeDash: [] })
-        if (value === 'dash') updateProp({ pathStrokeDash: [6, 3] })
-        if (value === 'dot') updateProp({ pathStrokeDash: [1, 3] })
-        if (value === 'dashdot') updateProp({ pathStrokeDash: [6, 3, 1, 3] })
-    }
-
     return (
         <div className={styles.section}>
             <div className={styles.sectionHeader}>パス設定</div>
@@ -2086,18 +2073,81 @@ function renderPathProperties(
                 </>
             )}
 
-            <div className={styles.subHeader}>線</div>
-            <div className={styles.row}>
-                <div className={styles.field} data-help="path.stroke">
-                    <label className={styles.label}>線色</label>
-                    <ColorInput value={element.stroke} onChange={(color) => updateProp({ stroke: color })} />
-                </div>
-                <div className={styles.field} data-help="path.strokeWidth">
-                    <label className={styles.label}>線幅 (pt)</label>
-                    <CmnInputText className={styles.input} value={NumberUtils.formatNumber(element.strokeWidth, 1)}
-                        onBlur={(e) => updateProp({ strokeWidth: NumberUtils.parseNumber(e.target.value) })} />
-                </div>
+        </div>
+    )
+}
+
+function OptionalColorInput({ value, initialColor, defaultColorMode, onChange }: {
+    value: string
+    initialColor: string
+    defaultColorMode: State['defaultColorMode']
+    onChange: (color: string, firstEnable: boolean) => void
+}) {
+    const ui = useUiMessages()
+    const previousColor = useRef<string | null>(null)
+    function changeType(next: string) {
+        if (next === 'none') {
+            previousColor.current = value
+            onChange('', false)
+        } else if (previousColor.current !== null) {
+            onChange(previousColor.current, false)
+        } else {
+            onChange(convertColorToMode(initialColor, defaultColorMode), true)
+        }
+    }
+    return (
+        <>
+            <SelectDropdown className={styles.select} value={value === '' ? 'none' : 'solid'}
+                onChange={(e) => changeType(e.target.value)}>
+                <option value="none">{ui.none}</option>
+                <option value="solid">{ui.singleColor}</option>
+            </SelectDropdown>
+            {value !== '' && <ColorInput value={value} onChange={color => onChange(color, false)} />}
+        </>
+    )
+}
+
+function StrokeProperties({ element, updateProp, defaultColorMode }: {
+    element: TemplateElement
+    updateProp: (props: Partial<TemplateElement>) => void
+    defaultColorMode: State['defaultColorMode']
+}) {
+    const ui = useUiMessages()
+    const help = element.kind === 'path' ? 'path' : 'shape'
+
+    return (
+        <div className={styles.section}>
+            <div className={styles.subHeader}>{ui.stroke}</div>
+            <div className={styles.field} data-help={help + '.stroke'}>
+                <label className={styles.label}>{ui.strokeColor}</label>
+                <OptionalColorInput value={element.stroke} initialColor="#000000" defaultColorMode={defaultColorMode}
+                    onChange={(stroke, firstEnable) => updateProp(firstEnable && element.strokeWidth === 0
+                        ? { stroke, strokeWidth: 1 } : { stroke })} />
             </div>
+            {element.stroke !== '' && (
+                <>
+                    <div className={styles.field} data-help={help + '.strokeWidth'}>
+                        <label className={styles.label}>{ui.strokeWidth} (pt)</label>
+                        <CmnInputText className={styles.input} value={NumberUtils.formatNumber(element.strokeWidth, 1)}
+                            onBlur={(e) => updateProp({ strokeWidth: NumberUtils.parseNumber(e.target.value) })} />
+                    </div>
+                    {element.kind === 'path' && localizeUiNode(renderPathStrokeOptions(element, updateProp), ui)}
+                </>
+            )}
+        </div>
+    )
+}
+
+function renderPathStrokeOptions(element: TemplateElement, updateProp: (props: Partial<TemplateElement>) => void) {
+    function setDashPreset(value: string) {
+        if (value === 'solid') updateProp({ pathStrokeDash: [] })
+        if (value === 'dash') updateProp({ pathStrokeDash: [6, 3] })
+        if (value === 'dot') updateProp({ pathStrokeDash: [1, 3] })
+        if (value === 'dashdot') updateProp({ pathStrokeDash: [6, 3, 1, 3] })
+    }
+
+    return (
+        <>
             <div className={styles.row}>
                 <div className={styles.field} data-help="path.strokeCap">
                     <label className={styles.label}>端</label>
@@ -2135,7 +2185,7 @@ function renderPathProperties(
                         onBlur={(e) => updateProp({ pathStrokeDash: parseDashArray(e.target.value) })} />
                 </div>
             </div>
-        </div>
+        </>
     )
 }
 
@@ -2376,7 +2426,7 @@ function renderBarcodeProperties(
 // =====================================
 function renderFormFieldProperties(
     element: TemplateElement, elementId: string, bandId: string,
-    dispatch: React.Dispatch<ActionType>
+    dispatch: React.Dispatch<ActionType>, paintKey: string, defaultColorMode: State['defaultColorMode']
 ) {
     const updateProp = (p: Partial<TemplateElement>) => Action.updateElement(dispatch, elementId, bandId, p)
     const ft = element.formFieldType
@@ -2535,14 +2585,16 @@ function renderFormFieldProperties(
                     </label>
                 </div>
             </div>
-            <div className={styles.row}>
+            <div key={paintKey} className={styles.row}>
                 <div className={styles.field} data-help="formField.borderColor">
                     <label className={styles.label}>枠線色</label>
-                    <ColorInput value={element.formFieldBorderColor} onChange={(color) => updateProp({ formFieldBorderColor: color })} />
+                    <OptionalColorInput value={element.formFieldBorderColor} initialColor="#999999" defaultColorMode={defaultColorMode}
+                        onChange={(color) => updateProp({ formFieldBorderColor: color })} />
                 </div>
                 <div className={styles.field} data-help="formField.backgroundColor">
                     <label className={styles.label}>背景色</label>
-                    <ColorInput value={element.formFieldBackgroundColor} onChange={(color) => updateProp({ formFieldBackgroundColor: color })} />
+                    <OptionalColorInput value={element.formFieldBackgroundColor} initialColor="#FFFFFF" defaultColorMode={defaultColorMode}
+                        onChange={(color) => updateProp({ formFieldBackgroundColor: color })} />
                 </div>
             </div>
         </div>
@@ -2754,6 +2806,26 @@ function renderTableBorderAllAndSides(
     )
 }
 
+function TableBackgroundInput({ style, inheritLabel, onChange }: {
+    style: TableCellStyle
+    inheritLabel?: string
+    onChange: (patch: Partial<TableCellStyle>) => void
+}) {
+    const ui = useUiMessages()
+    const color = tableBackground(style)
+    return (
+        <>
+            <SelectDropdown className={styles.select} value={color === undefined && inheritLabel !== undefined ? 'inherit' : color == null ? 'none' : 'solid'}
+                onChange={e => onChange({ backcolorMode: e.target.value as TableCellStyle['backcolorMode'] })}>
+                {inheritLabel !== undefined && <option value="inherit">{inheritLabel}</option>}
+                <option value="none">{ui.none}</option>
+                <option value="solid">{ui.singleColor}</option>
+            </SelectDropdown>
+            {color != null && <ColorInput value={color} onChange={backcolor => onChange({ backcolor, backcolorMode: 'solid' })} />}
+        </>
+    )
+}
+
 function TablePropertiesPanel(props: {
     element: TemplateElement,
     elementId: string,
@@ -2887,7 +2959,8 @@ function TablePropertiesPanel(props: {
                     <div className={styles.row}>
                         <div className={styles.field}>
                             <label className={styles.label}>背景色</label>
-                            <ColorInput value={selectedColumn.style.backcolor} onChange={(color) => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { backcolor: color })))} />
+                            <TableBackgroundInput style={selectedColumn.style}
+                                onChange={patch => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, patch)))} />
                         </div>
                         <div className={styles.field}>
                             <label className={styles.label}>文字色</label>
@@ -3163,7 +3236,8 @@ function TablePropertiesPanel(props: {
                     <div className={styles.row}>
                         <div className={styles.field}>
                             <label className={styles.label}>背景色</label>
-                            <ColorInput value={selectedPlacement.cell.style.backcolor} onChange={(color) => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { backcolor: color })} />
+                            <TableBackgroundInput style={selectedPlacement.cell.style} inheritLabel={ui.inheritColumn}
+                                onChange={patch => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, patch)} />
                         </div>
                         <div className={styles.field}>
                             <label className={styles.label}>文字色</label>

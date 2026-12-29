@@ -380,6 +380,29 @@ describe('McpLogic tools/call', function () {
         expect(saved).toEqual(template)
     })
 
+    test('preserves sparse template input on save and patch, normalizing paint only for rendering', async function () {
+        const path = 'drafts/legacy-paint.report'
+        const rect = { id: 'box', kind: 'rectangle', width: 50, height: 30, fill: '#152D3B', stroke: 'transparent' }
+        const template = createTemplate('legacy', [rect])
+        const file = join(workspacesRoot, OWN_KEY, path)
+        const saved = parseTextContent(await callTool(context, 'save_template', { workspace: OWN_KEY, path, template }))
+        expect(saved.saved).toBe(path)
+        expect(JSON.parse(await readFile(file, 'utf-8'))).toEqual(createTemplate('legacy', [{ ...rect, stroke: 'transparent' }]))
+        const ellipse = { id: 'oval', kind: 'ellipse', width: 30, height: 20, stroke: 'transparent', fill: 'transparent' }
+        const patched = parseTextContent(await callTool(context, 'update_template_elements', {
+            workspace: OWN_KEY, path, add: [{ bandId: 'band_detail', elements: [ellipse] }],
+        }))
+        expect(patched.added).toBe(1)
+        const stored = await readFile(file, 'utf-8')
+        expect(JSON.parse(stored)).toEqual(createTemplate('legacy', [rect, ellipse]))
+        const result = getToolResult(await callTool(context, 'render_report', {
+            workspace: OWN_KEY, templatePath: path, dataSource: { rows: [{}] }, format: 'pdf',
+        }))
+        expect(result.isError).toBeUndefined()
+        expect(result.content[0].resource).toMatchObject({ mimeType: 'application/pdf' })
+        expect(await readFile(file, 'utf-8')).toBe(stored)
+    })
+
     test('save_template rejects a template with an invalid expression', async function () {
         const template = createTemplate('broken', [createTextFieldElement('1 +')])
         const text = expectToolError(await callTool(context, 'save_template', {
@@ -461,6 +484,42 @@ describe('McpLogic tools/call', function () {
         }))
     })
 
+    test.each([
+        ['lineColor', { kind: 'line', lineColor: 'transparent' }],
+        ['lineColor', { kind: 'line', lineColor: '' }],
+        ['lineColor', { kind: 'line', lineColor: '#1z2345' }],
+        ['lineColor', { kind: 'line', lineColor: '#11223' }],
+        ['lineColor', { kind: 'line', lineColor: '#11223344x' }],
+        ['lineColor', { kind: 'line', lineColor: 'cmyk(0,.,0,0)' }],
+        ['lineColor', { kind: 'line', lineColor: 'cmyk(0,1.2.3,0,0)' }],
+        ['lineColor', { kind: 'line', lineColor: 'spot(Ink,0,0,0,101)' }],
+        ['lineColor', { kind: 'line', lineColor: 'devicen(A,B;bad,50;0,0,0,0)' }],
+        ['stroke', { kind: 'ellipse', stroke: 'none' }],
+        ['forecolor', { kind: 'staticText', style: { forecolor: 'transparent' } }],
+        ['backcolor', { kind: 'frame', style: { mode: 'opaque', backcolor: '' } }],
+        ['color', { kind: 'frame', style: { border: { top: { width: 1, color: 'transparent' } } } }],
+        ['color', { kind: 'rectangle', shapeFillType: 'linear', shapeGradient: { stops: [{ offset: 0, color: 'transparent' }] } }],
+        ['color', { kind: 'path', pathFillType: 'radial', pathGradient: { stops: [{ offset: 0, color: '' }] } }],
+        ['mathColor', { kind: 'math', mathColor: 'transparent' }],
+        ['crosstabBorderColor', { kind: 'crosstab', crosstabBorderColor: '' }],
+        ['forecolor', { kind: 'table', tableColumns: [{ width: 60, style: { forecolor: '' } }] }],
+    ] as const)('rejects missing paint at %s before saving %j', async function (field, element) {
+        const template = createTemplate('invalid', [{ id: 'bad', ...element }])
+        const message = expectToolError(await callTool(context, 'save_template', {
+            workspace: OWN_KEY, path: 'invalid-color.report', template,
+        }))
+        expect(message).toContain(field)
+    })
+
+    test('validate_template preserves valid alpha, print, and calibrated colors', async function () {
+        const colors = ['#abc', '#abcd', '#00112200', 'cmyk(0,25,75,10)', 'spot(Ink,0,25,75,10)',
+            'devicen(A,B;0,50;0,0,0,0)', 'calgray(0.5,0.95047,1,1.08883,2.2)', 'lab(60,20,30,0.9642,1,0.8249)']
+        const template = createTemplate('colors', colors.map((lineColor, i) => ({ kind: 'line', id: 'l' + i, lineColor })))
+        const value = await parseTextContent(await callTool(context, 'validate_template', { template }))
+        expect(value.errors).toEqual([])
+        expect(value.valid).toBe(true)
+    })
+
     test('validate_template accepts a valid template', async function () {
         const value = await parseTextContent(await callTool(context, 'validate_template', {
             template: createTemplate('ok', [createStaticTextElement('OK')]),
@@ -492,6 +551,20 @@ describe('McpLogic tools/call', function () {
         expect(resource.mimeType).toBe('application/pdf')
         const pdfBytes = Buffer.from(resource.blob as string, 'base64')
         expect(pdfBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-')
+    })
+
+    test('render_report exports nested shapes with transparent strokes and legacy fills to PDF', async function () {
+        const template = createTemplate('shapes', [{
+            kind: 'frame', x: 0, y: 0, width: 180, height: 60, children: [
+                { kind: 'rectangle', x: 0, y: 0, width: 40, height: 40, fill: '#152D3B', stroke: 'transparent', strokeWidth: 0 },
+                { kind: 'ellipse', x: 50, y: 0, width: 40, height: 40, fill: 'transparent', stroke: '#006E66' },
+            ],
+        }])
+        const result = getToolResult(await callTool(context, 'render_report', {
+            workspace: OWN_KEY, template, dataSource: { rows: [{}] }, format: 'pdf',
+        }))
+        expect(result.isError).toBeUndefined()
+        expect(result.content[0].resource).toMatchObject({ mimeType: 'application/pdf' })
     })
 
     test('import_pdf converts a rendered PDF back into editor template content', async function () {
@@ -564,6 +637,10 @@ describe('McpLogic tools/call', function () {
         const element = value.element as Record<string, unknown>
         const common = element.common as Record<string, unknown>
         expect(String(common.kind)).toContain('staticText')
+        for (const kind of ['rectangleEllipse', 'path']) {
+            const shape = element[kind] as Record<string, unknown>
+            expect(shape.stroke).toContain("'' for no stroke")
+        }
         const expressions = value.expressionLanguage as Record<string, unknown>
         expect(Object.keys(expressions.roots as Record<string, unknown>)).toContain('field.*')
         const example = value.minimalExample as Record<string, unknown>

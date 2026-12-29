@@ -16,12 +16,21 @@ type TableOrigin = {
     cell: TableCell
 }
 
+// Before explicit background modes, only the exact default white meant inheritance.
+export function tableBackground(style: TableCellStyle): string | null | undefined {
+    if (style.backcolorMode === 'none') return null
+    if (style.backcolorMode === 'inherit') return undefined
+    if (style.backcolorMode === undefined && style.backcolor === '#FFFFFF') return undefined
+    return style.backcolor
+}
+
 export function cloneTableCellStyle(style: TableCell['style']): TableCell['style'] {
     return {
         hAlign: style.hAlign,
         vAlign: style.vAlign,
         rotation: style.rotation,
         backcolor: style.backcolor,
+        backcolorMode: style.backcolorMode,
         forecolor: style.forecolor,
         fontFamily: style.fontFamily,
         fontSize: style.fontSize,

@@ -149,6 +149,17 @@ function createTemplate(name: string, elements: unknown[], bandType: 'detail' | 
 
 // Editor-side subreport resolver: supplies child templates to core report creation
 describe('createEditorSubreportResolver', function () {
+    test.each(['child', 'child.report'])('normalizes legacy paint before resolving %s', function (ref) {
+        const child = createTemplate('child', [{ ...createRectangleElement(), stroke: 'transparent' }])
+        const resolver = createEditorSubreportResolver(
+            { workspace: 'demo', path: 'reports/root.report' },
+            createTemplate('root', []),
+            [{ path: 'reports/child.report', template: child }],
+        )
+        const result = resolver!(ref)
+        expect(result!.template.bands.details![0]!.elements![0]!).toMatchObject({ fill: '#eeeeee', stroke: null })
+    })
+
     // Verify the resolver serves a preloaded child template so the host report renders it
     test('resolves a child template and allows host report creation', function () {
         const child = createTemplate('child', [createRectangleElement()])

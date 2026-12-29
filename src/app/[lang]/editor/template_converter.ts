@@ -30,7 +30,7 @@ import type {
     StyleDef,
 } from 'tsreport-core'
 import type { Band, BandType, ReportTemplate, TableCell, TableCellStyle, TableColumn, TableRow, TemplateElement } from './reducer'
-import { getTableColumns, getTableSectionRows } from './table_editor_model'
+import { getTableColumns, getTableSectionRows, tableBackground } from './table_editor_model'
 import { buildPathD } from './path_model'
 
 // Context for generating a text element's font style info as a core style
@@ -117,22 +117,12 @@ function extractStringLiteral(expression: string): string | undefined {
     return undefined
 }
 
-function convertEditorBorder(border: TableCell['style']['border']): BorderDef | undefined {
-    if (border.top === null && border.bottom === null && border.left === null && border.right === null) return undefined
-    return {
-        top: border.top !== null ? { width: border.top.width, color: border.top.color, style: border.top.style } : null,
-        bottom: border.bottom !== null ? { width: border.bottom.width, color: border.bottom.color, style: border.bottom.style } : null,
-        left: border.left !== null ? { width: border.left.width, color: border.left.color, style: border.left.style } : null,
-        right: border.right !== null ? { width: border.right.width, color: border.right.color, style: border.right.style } : null,
-    }
-}
-
 function convertTableCellStyleProps(style: TableCellStyle) {
     return {
         hAlign: style.hAlign,
         vAlign: style.vAlign,
         rotation: style.rotation || undefined,
-        backcolor: style.backcolor !== '#FFFFFF' ? style.backcolor : undefined,
+        backcolor: tableBackground(style),
         forecolor: style.forecolor,
         fontId: style.fontFamily,
         fontSize: style.fontSize !== 10 ? style.fontSize : undefined,
@@ -152,7 +142,8 @@ function convertTableCellStyleProps(style: TableCellStyle) {
         fitWidth: style.fitWidth || undefined,
         outlineText: style.outlineText || undefined,
         padding: style.padding !== 2 ? style.padding : undefined,
-        border: convertEditorBorder(style.border),
+        // Explicit null sides override the column border, even when all four are null.
+        border: style.border,
         opacity: style.opacity < 1 ? style.opacity : undefined,
     }
 }
@@ -218,8 +209,8 @@ function convertHyperlink(el: TemplateElement): HyperlinkDef | undefined {
     }
 }
 
-function convertPathFill(el: TemplateElement): FillDef | undefined {
-    if (el.pathFillType === 'none') return undefined
+function convertPathFill(el: TemplateElement): FillDef | null {
+    if (el.pathFillType === 'none') return null
     if (el.pathFillType === 'solid') return el.pathFillColor
     if (el.pathFillType === 'mesh' || el.pathFillType === 'pattern' || el.pathFillType === 'special') {
         if (el.pathComplexFill === null) throw new Error('パス要素の複合塗り（メッシュ/パターン）定義がありません')
@@ -246,13 +237,16 @@ function convertPathFill(el: TemplateElement): FillDef | undefined {
     }
 }
 
-function convertShapeFill(el: TemplateElement): FillDef | undefined {
+export function convertShapeStroke(el: TemplateElement): string | null {
+    return el.stroke === '' ? null : el.stroke
+}
+
+function convertShapeFill(el: TemplateElement): FillDef | null {
     if (el.shapeFillType === 'special') {
         if (el.shapeComplexFill === null) throw new Error('図形要素のPDF特殊色定義がありません')
         return el.shapeComplexFill
     }
-    if (el.shapeFillType !== 'none' && el.shapeFillType !== 'solid' && el.shapeFillType !== 'linear' && el.shapeFillType !== 'radial') return el.fill || undefined
-    if (el.shapeFillType === 'none') return undefined
+    if (el.shapeFillType === 'none') return null
     if (el.shapeFillType === 'solid') return el.shapeFillColor
     if (el.shapeFillType === 'linear') {
         return {
@@ -304,7 +298,7 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
         isPrintRepeatedValues: el.isPrintRepeatedValues === false ? false : undefined,
         mode: el.style.mode,
         forecolor: el.style.forecolor,
-        backcolor: el.style.backcolor !== '#FFFFFF' ? el.style.backcolor : undefined,
+        backcolor: el.style.mode === 'opaque' ? el.style.backcolor : undefined,
         border: convertBorder(el),
         padding: convertPadding(el),
         ...el.importedPdfRenderState?.common,
@@ -405,7 +399,7 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
                 radius: hasUniformRadius && el.topLeftRadius !== 0 ? el.topLeftRadius : undefined,
                 cornerRadii: hasUniformRadius ? undefined : cornerRadii,
                 fill: convertShapeFill(el),
-                stroke: el.stroke,
+                stroke: convertShapeStroke(el),
                 strokeWidth: el.strokeWidth,
             }
             return def
@@ -416,7 +410,7 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
                 border: undefined,
                 type: 'ellipse',
                 fill: convertShapeFill(el),
-                stroke: el.stroke,
+                stroke: convertShapeStroke(el),
                 strokeWidth: el.strokeWidth,
             }
             return def
@@ -434,7 +428,7 @@ function convertElementBody(el: TemplateElement, ctx: StyleContext): ElementDef 
                 pdfSourceVector: sourceVector,
                 fill: convertPathFill(el),
                 fillOpacity: el.pathFillOpacity !== 1 ? el.pathFillOpacity : undefined,
-                stroke: el.stroke,
+                stroke: convertShapeStroke(el),
                 strokeWidth: el.strokeWidth,
                 strokeOpacity: el.pathStrokeOpacity !== 1 ? el.pathStrokeOpacity : undefined,
                 strokeDasharray: el.pathStrokeDash.length > 0 ? el.pathStrokeDash : undefined,
