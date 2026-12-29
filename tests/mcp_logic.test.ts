@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ClientBase } from 'pg'
+import { decodePng } from 'tsreport-core'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { AuthenticationException } from '../src/lib/common/exception/authentication_exception'
 import { ForbiddenException } from '../src/lib/common/exception/forbidden_exception'
@@ -551,6 +552,36 @@ describe('McpLogic tools/call', function () {
         expect(resource.mimeType).toBe('application/pdf')
         const pdfBytes = Buffer.from(resource.blob as string, 'base64')
         expect(pdfBytes.subarray(0, 5).toString('latin1')).toBe('%PDF-')
+    })
+
+    test.each([0.5, 1, 1.5, 2, 4])('render_report scales and crops PNG output at scale %s', async function (scale) {
+        const template = createTemplate('png', [
+            { kind: 'rectangle', x: 10, y: 6, width: 60, height: 30, fill: '#123456', stroke: '' },
+        ])
+        const args = { workspace: OWN_KEY, template, dataSource: { rows: [{}] }, format: 'png', pageIndex: 0, scale }
+        const result = getToolResult(await callTool(context, 'render_report', args))
+        expect(result.isError).toBeUndefined()
+        expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' })
+        const full = decodePng(Buffer.from(result.content[0].data as string, 'base64'))
+        expect([full.width, full.height]).toEqual([200 * scale, 120 * scale])
+        const region = { x: 10, y: 6, width: 60, height: 30 }
+        const cropped = getToolResult(await callTool(context, 'render_report', { ...args, region }))
+        const image = decodePng(Buffer.from(cropped.content[0].data as string, 'base64'))
+        expect([image.width, image.height]).toEqual([60 * scale, 30 * scale])
+        expect(Buffer.from(image.pixels).equals(Buffer.alloc(image.pixels.length, Buffer.from([0x12, 0x34, 0x56, 255])))).toBe(true)
+    })
+
+    test('compare_reports detects only the rectangle whose fill changed', async function () {
+        const rect = { kind: 'rectangle', x: 10, y: 5, width: 60, height: 30, stroke: '' }
+        const templateA = createTemplate('a', [{ ...rect, fill: '#123456' }])
+        const templateB = createTemplate('b', [{ ...rect, fill: '#654321' }])
+        const diff = parseTextContent(await callTool(context, 'compare_reports', {
+            workspace: OWN_KEY, templateA, templateB, dataSource: { rows: [{}] },
+        }))
+        expect(diff).toMatchObject({
+            identical: false,
+            pages: [{ pageIndex: 0, identical: false, diffBounds: { x: 10, y: 5, width: 60, height: 30 } }],
+        })
     })
 
     test('render_report exports nested shapes with transparent strokes and legacy fills to PDF', async function () {

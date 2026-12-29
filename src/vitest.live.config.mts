@@ -1,10 +1,9 @@
 import { defineConfig } from 'vitest/config'
-import { resolve } from 'node:path'
 
 // Configuration for `npm run test:live`: runs ONLY the live regression suite
 // (tests/live/) against the RUNNING tsreport-editor server (Docker dev
 // environment with its seeded initial data). The normal `npm test` run uses
-// vitest.config.ts, which excludes tests/live/.
+// vitest.config.mts, which excludes tests/live/.
 export default defineConfig({
     test: {
         environment: 'node',
@@ -17,7 +16,7 @@ export default defineConfig({
     },
     resolve: {
         alias: {
-            '@': resolve(__dirname),
+            '@': import.meta.dirname,
         },
     },
 })

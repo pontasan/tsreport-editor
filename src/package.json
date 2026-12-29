@@ -27,7 +27,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "test:live": "vitest run --config vitest.live.config.ts",
+    "test:live": "vitest run --config vitest.live.config.mts",
     "test:watch": "vitest"
   },
   "dependencies": {
@@ -50,10 +50,10 @@
     "primereact": "9.6.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.6",
     "sql-template-strings": "^2.2.2",
     "tsreport-core": "1.2.0",
-    "tsreport-react": "1.0.0",
+    "tsreport-react": "1.0.1",
     "uuid": "^11.1.0"
   },
   "devDependencies": {
@@ -68,7 +68,7 @@
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.3",
     "typescript": "^5",
-    "vitest": "^3.0.0"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "@types/react": "19.3.4",
@@ -76,9 +76,7 @@
   },
   "allowScripts": {
     "argon2@0.43.1": true,
-    "esbuild@0.28.1": true,
     "fsevents@2.3.3": true,
-    "sharp@0.34.5": true,
     "unrs-resolver@1.11.1": true
   }
 }

@@ -1,5 +1,4 @@
 import { defineConfig } from 'vitest/config'
-import { resolve } from 'node:path'
 
 export default defineConfig({
     test: {
@@ -9,7 +8,7 @@ export default defineConfig({
         globals: true,
         include: ['../tests/**/*.test.ts'],
         // The live regression suite needs a running server; it has its own
-        // config (vitest.live.config.ts) and is excluded from `npm test`.
+        // config (vitest.live.config.mts) and is excluded from `npm test`.
         exclude: ['../tests/live/**'],
         server: {
             deps: {
@@ -21,7 +20,7 @@ export default defineConfig({
     },
     resolve: {
         alias: {
-            '@': resolve(__dirname),
+            '@': import.meta.dirname,
         },
     },
 })

@@ -4,7 +4,7 @@
 // SSE streaming and JSON-RPC batch messages are not supported.
 
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
-import { basename, dirname, join, resolve } from 'path'
+import { basename, dirname, join } from 'path'
 import { ClientBase } from 'pg'
 import { normalizeTemplate, type BandType, type ReportTemplate as EditorTemplate, type TemplateElement } from '../../../app/[lang]/editor/reducer'
 import { convertEditorTemplateToCore } from '../../../app/[lang]/editor/template_converter'
@@ -1521,6 +1521,15 @@ function parseBboxArg(value: unknown): { x: number, y: number, width: number, he
     return { x, y, width, height }
 }
 
+// SvgBackend expresses the page in pt. With a physical viewport, the SVG
+// loader applies density to both unit conversion and raster scaling. Map the
+// root viewport to one pixel per point at 72 dpi and leave the viewBox intact.
+function svgRasterInput(svg: string): Buffer {
+    const end = svg.indexOf('>')
+    const root = svg.slice(0, end).replaceAll('pt"', 'px"')
+    return Buffer.from(root + svg.slice(end))
+}
+
 async function renderReport(args: Record<string, unknown>, context: McpContext): Promise<ToolResult> {
     const access = requireAccess(context)
     const workspace = stringArg(args, 'workspace')
@@ -1594,7 +1603,7 @@ async function renderReport(args: Record<string, unknown>, context: McpContext):
     const content: ToolContent[] = []
     for (let i = 0; i < svgPages.length; i++) {
         if (pageIndex !== null && i !== pageIndex) continue
-        let pipeline = sharp(Buffer.from(svgPages[i]), { density: 72 * scale })
+        let pipeline = sharp(svgRasterInput(svgPages[i]), { density: 72 * scale })
         if (region !== null) {
             // pt -> raster px at the requested scale, clamped to the page
             const page = doc.pages[i]
@@ -1653,10 +1662,11 @@ async function compareReports(args: Record<string, unknown>, context: McpContext
         const widths: number[] = []
         const heights: number[] = []
         for (let i = 0; i < backend.getPages().length; i++) {
-            const raw = await sharp(Buffer.from(backend.getPages()[i]), { density: 72 * scale }).ensureAlpha().raw().toBuffer()
-            pages.push(raw)
-            widths.push(Math.round(doc.pages[i].width * scale))
-            heights.push(Math.round(doc.pages[i].height * scale))
+            const { data, info } = await sharp(svgRasterInput(backend.getPages()[i]), { density: 72 * scale })
+                .ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+            pages.push(data)
+            widths.push(info.width)
+            heights.push(info.height)
         }
         return { pages, widths, heights }
     }
