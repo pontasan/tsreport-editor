@@ -4,6 +4,7 @@ import pkg from "./package.json";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  outputFileTracingIncludes: { '/*': ['./build/pdf-import.cjs'] },
   poweredByHeader: false,
   agentRules: false,
   // Single source of truth for the displayed app version: package.json. Inlined

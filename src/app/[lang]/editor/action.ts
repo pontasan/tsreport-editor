@@ -649,6 +649,15 @@ export namespace Action {
     // Upload file.
     
     export async function uploadFile(workspace: string, path: string, file: File): Promise<void> {
+        if (/\.pdf$/i.test(file.name)) {
+            const query = new URLSearchParams({ workspace, path: path === '' ? file.name : path + '/' + file.name })
+            await fetchProxy('/api/pdf-upload?' + query, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/pdf' },
+                body: file,
+            })
+            return
+        }
         const formData = new FormData()
         formData.append('file', file)
         if (path !== '') formData.append('path', path)

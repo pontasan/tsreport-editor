@@ -1,12 +1,22 @@
 import { PdfImporter } from 'tsreport-core'
 import type { PdfImportWorkerRequest, PdfImportWorkerResponse } from './pdf_import_worker_messages'
 
+declare const FileReaderSync: new () => { readAsArrayBuffer(blob: Blob): ArrayBuffer }
+
 let importer: PdfImporter | null = null
 
 self.onmessage = function (event: MessageEvent<PdfImportWorkerRequest>): void {
     const request = event.data
     if (request.type === 'open') {
-        importer = PdfImporter.open(new Uint8Array(request.bytes), {
+        importer?.close()
+        const reader = new FileReaderSync()
+        const file = request.file
+        importer = PdfImporter.open({
+            length: file.size,
+            read(offset, length) {
+                return new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + length)))
+            },
+        }, {
             onProgress(progress) {
                 postWorkerMessage({ id: request.id, type: 'progress', progress })
             },

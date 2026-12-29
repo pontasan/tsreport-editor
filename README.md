@@ -377,6 +377,16 @@ The recommended work loop is as follows:
 
 If an original PDF exists, proceed in the order `save_workspace_file` → `import_pdf` → adjusting expressions and bands → `layout_report` / `render_report`, rather than recreating it visually.
 
+### Large PDF imports
+
+Use the workspace upload action for large originals. It streams a raw PDF up to 2 GiB via `POST /api/pdf-upload?workspace=…&path=…` with the session cookie and CSRF header. The regular multipart and MCP request limits still apply to those transports. An upload that loses a concurrent update returns HTTP 409.
+
+Call `import_pdf` with `workspace`, `pdfPath`, `templatePath` and `allPages: true` to create a new directory. For example, `plans/book.report` selects `plans/book_pages/`, containing one editable `page-000001.report` per page and shared images in `assets/`. The result contains `directory` and `pageCount`. Existing directories are rejected. Omit `page` and `bandRegions` in this mode. Single-page import still returns the converted elements or bands.
+
+All servers must use the same database, workspace volume and budgets. The volume must support hard links and atomic renames. Reserve 1,536 MiB of memory and 4,096 MiB of temporary disk per operation. Set `PDF_JOB_MEMORY_MIB` and `PDF_JOB_DISK_MIB` to the total budgets after reserving space for normal traffic. Defaults of 3,072 and 8,192 allow two concurrent operations. These are admission estimates. Worker old space is limited to 512 MiB and external allocations are checked after each page. Large images and returned results can raise peak memory. A new slot owner removes abandoned staging directories before reuse.
+
+The worker requires a Core release with `PdfByteSource` and `PdfImporter.close()`. The build includes `build/pdf-import.cjs` in the standalone server. Rerun `npm run build:pdf-worker` after changing worker code during development.
+
 ## Language and optional external integrations
 
 The Editor UI can be switched between Japanese, English, Simplified Chinese, Korean, Traditional Chinese, Vietnamese, Thai, Indonesian, German, French, Spanish, Portuguese, Arabic, and Hebrew. For Arabic and Hebrew, the UI also becomes RTL. This does not restrict which scripts can be used within a report itself.

@@ -377,6 +377,16 @@ curl -sS http://localhost:52005/api/mcp \
 
 原本PDFがある場合は、目視で作り直さず、`save_workspace_file` → `import_pdf` → 式やバンドの調整 → `layout_report` / `render_report`の順で進めます。
 
+### 大容量PDFの取り込み
+
+大きな原本はワークスペースのアップロードから送信します。セッションCookieとCSRFヘッダーを伴う `POST /api/pdf-upload?workspace=…&path=…` で2 GiBまでのPDFを順次保存します。従来のmultipartとMCPのリクエスト上限は変わりません。受信中に同じ保存先が変更されるとHTTP 409を返します。
+
+`import_pdf` に `workspace`、`pdfPath`、`templatePath` と `allPages: true` を指定します。例えば `plans/book.report` を指定すると `plans/book_pages/` を新規作成し、各ページを `page-000001.report` から始まる連番で保存します。共通画像は `assets/` に置きます。戻り値は `directory` と `pageCount` です。既存ディレクトリには上書きできません。このモードでは `page` と `bandRegions` を省略します。単一ページの場合は従来どおり要素またはバンドを返します。
+
+全サーバーでDB、ワークスペースのボリューム、予算を統一します。ボリュームにはハードリンクと原子的な名前変更が必要です。1実行あたりメモリ1,536 MiBと一時領域4,096 MiBを見込み、通常処理の余力を確保した上で全体の予算を `PDF_JOB_MEMORY_MIB` と `PDF_JOB_DISK_MIB` に設定します。既定値は3,072と8,192で同時に2件までです。これらは実行枠の算定値です。ワーカーの旧世代ヒープは512 MiBに制限し、ヒープ外を含む使用量はページごとに検査します。巨大画像や返却結果によってピークは変わります。異常終了時の一時領域は次に同じ枠を取得した実行が回収します。
+
+`PdfByteSource` と `PdfImporter.close()` を提供するCoreが必要です。ビルドで `build/pdf-import.cjs` をstandaloneサーバーに同梱します。開発中にワーカーを変更したら `npm run build:pdf-worker` を再実行します。
+
 ## 言語と任意の外部連携
 
 Editor UIは日本語、英語、簡体字中国語、韓国語、繁体字中国語、ベトナム語、タイ語、インドネシア語、ドイツ語、フランス語、スペイン語、ポルトガル語、アラビア語、ヘブライ語を選択できます。アラビア語とヘブライ語ではUIもRTLになります。これは帳票内で利用できる文字体系を制限するものではありません。

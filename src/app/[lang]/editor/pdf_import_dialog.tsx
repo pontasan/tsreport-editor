@@ -71,6 +71,7 @@ export default function PdfImportDialog(props: Props) {
     const [prevVisible, setPrevVisible] = useState(visible)
     const fileInputRef = useRef<HTMLInputElement>(null)
     const workerRef = useRef<Worker | null>(null)
+    const selectionRef = useRef(0)
     const workerRequestIdRef = useRef(0)
     const workerPendingRef = useRef<Map<number, {
         resolve: (response: PdfImportWorkerResponse) => void,
@@ -106,6 +107,7 @@ export default function PdfImportDialog(props: Props) {
             worker.terminate()
             workerRef.current = null
         }
+        for (const [id, pending] of workerPendingRef.current) pending.resolve({ id, type: 'cancelled' })
         workerPendingRef.current.clear()
     }
 
@@ -152,59 +154,29 @@ export default function PdfImportDialog(props: Props) {
             setProgress(null)
             return
         }
-        setProgress({ label: ui.pdfFileReading, percent: 0 })
-        const reader = new FileReader()
-        reader.onprogress = function (event) {
-            if (!event.lengthComputable) return
-            setProgress({ label: ui.pdfFileReading, percent: Math.min(15, event.loaded / event.total * 15) })
-        }
-        reader.onload = function () {
-            const result = reader.result
-            if (!(result instanceof ArrayBuffer)) throw new Error('PDF import error: file read did not return an ArrayBuffer')
-            setProgress({ label: ui.pdfFileReading, percent: 15 })
-            void openPdfInWorker(result)
-        }
-        reader.onerror = function () {
-            throw reader.error ?? new Error('PDF import error: file read failed')
-        }
-        reader.readAsArrayBuffer(nextFile)
+        void openPdfInWorker(nextFile)
     }
 
-    async function openPdfInWorker(buffer: ArrayBuffer): Promise<void> {
+    async function openPdfInWorker(file: File): Promise<void> {
         const worker = createPdfWorker()
         workerRef.current = worker
         setProgress({ label: ui.pdfStructureAnalyzing, percent: 15 })
         await waitForPdfImportProgressPaint()
-        const opened = await sendWorkerRequest(worker, { id: 0, type: 'open', bytes: buffer }, [buffer])
+        if (workerRef.current !== worker) return
+        const opened = await sendWorkerRequest(worker, { id: 0, type: 'open', file })
+        if (workerRef.current !== worker) return
         if (opened.type !== 'opened') throw new Error('PDF import worker error: open response expected')
         setPageCount(opened.pageCount)
-        setSelectedPage(0)
-        const page = await importPageInWorker(0, 'initial')
-        setImportedPage(page)
-        setFontRows(await buildPdfImportFontRows(page.fonts, fontList))
-        setRegions(createDefaultRegionState(page.height))
-        setSlicePoints([])
-        setSelectedPointId(null)
-        setDisabledPieces(new Set())
-        setProgress(null)
-    }
-
-    async function importPageInWorker(pageIndex: number, mode: 'initial' | 'page-change'): Promise<ImportedPage> {
-        const worker = workerRef.current
-        if (worker === null) throw new Error('PDF import worker error: worker is not initialized')
-        setProgress({ label: ui.pageConverting + ' ' + (pageIndex + 1), percent: mode === 'initial' ? 40 : 10 })
-        await waitForPdfImportProgressPaint()
-        const response = await sendWorkerRequest(worker, { id: 0, type: 'importPage', pageIndex, outlineText: false })
-        if (response.type !== 'page') throw new Error('PDF import worker error: page response expected')
-        return response.page
+        await selectPageAsync(0, worker, 40)
     }
 
     function createPdfWorker(): Worker {
         const worker = new Worker(new URL('./pdf_import_worker.ts', import.meta.url), { type: 'module' })
         worker.onmessage = function (event: MessageEvent<PdfImportWorkerResponse>) {
+            if (worker !== workerRef.current) return
             const response = event.data
             if (response.type === 'progress') {
-                setProgress(progressFromCore(response.progress, ui))
+                if (response.id === workerRequestIdRef.current) setProgress(progressFromCore(response.progress, ui))
                 return
             }
             const pending = workerPendingRef.current.get(response.id)
@@ -213,7 +185,7 @@ export default function PdfImportDialog(props: Props) {
             pending.resolve(response)
         }
         worker.onerror = function (event) {
-            rejectAllWorkerRequests(new Error(event.message))
+            if (worker === workerRef.current) rejectAllWorkerRequests(new Error(event.message))
         }
         return worker
     }
@@ -221,14 +193,13 @@ export default function PdfImportDialog(props: Props) {
     function sendWorkerRequest(
         worker: Worker,
         request: PdfImportWorkerRequest,
-        transfer?: Transferable[],
     ): Promise<PdfImportWorkerResponse> {
         const id = ++workerRequestIdRef.current
         const message: PdfImportWorkerRequest = { ...request, id }
         const promise = new Promise<PdfImportWorkerResponse>(function (resolve, reject) {
             workerPendingRef.current.set(id, { resolve, reject })
         })
-        worker.postMessage(message, transfer ?? [])
+        worker.postMessage(message)
         return promise
     }
 
@@ -239,17 +210,24 @@ export default function PdfImportDialog(props: Props) {
 
     function selectPage(pageIndex: number): void {
         if (workerRef.current === null) return
-        void selectPageAsync(pageIndex)
+        void selectPageAsync(pageIndex, workerRef.current, 10)
     }
 
-    async function selectPageAsync(pageIndex: number): Promise<void> {
+    async function selectPageAsync(pageIndex: number, worker: Worker, percent: number): Promise<void> {
+        const selection = ++selectionRef.current
         setSelectedPage(pageIndex)
         setImportedPage(null)
-        setProgress({ label: ui.pageConverting + ' ' + (pageIndex + 1), percent: 10 })
+        setProgress({ label: ui.pageConverting + ' ' + (pageIndex + 1), percent })
         await waitForPdfImportProgressPaint()
-        const page = await importPageInWorker(pageIndex, 'page-change')
+        if (workerRef.current !== worker || selection !== selectionRef.current) return
+        const response = await sendWorkerRequest(worker, { id: 0, type: 'importPage', pageIndex, outlineText: false })
+        if (workerRef.current !== worker || selection !== selectionRef.current) return
+        if (response.type !== 'page' || response.pageIndex !== pageIndex) throw new Error('PDF import worker error: page response expected')
+        const page = response.page
+        const rows = await buildPdfImportFontRows(page.fonts, fontList)
+        if (workerRef.current !== worker || selection !== selectionRef.current) return
         setImportedPage(page)
-        setFontRows(await buildPdfImportFontRows(page.fonts, fontList))
+        setFontRows(rows)
         setRegions(createDefaultRegionState(page.height))
         setSlicePoints([])
         setSelectedPointId(null)
@@ -837,8 +815,8 @@ async function uploadImages(
     if (imageKeys.length === 0) return elements
     const reportDir = dirnamePosix(currentFile.path)
     const reportName = currentFile.path.substring(currentFile.path.lastIndexOf('/') + 1).replace(/\.report$/, '')
-    const timestamp = timestampForPath(new Date())
-    const assetDir = (reportDir !== '' ? reportDir + '/' : '') + reportName + '_assets/pdf_' + timestamp
+    const execution = crypto.randomUUID()
+    const assetDir = (reportDir !== '' ? reportDir + '/' : '') + reportName + '_assets/pdf_' + execution
     await Action.createDirectory(currentFile.workspace, assetDir)
     const sourceMap = new Map<string, string>()
     for (let i = 0; i < imageKeys.length; i++) {
@@ -850,21 +828,7 @@ async function uploadImages(
         const file = new File([arrayBuffer], fileName, { type: extension === 'jpg' ? 'image/jpeg' : 'image/png' })
         await Action.uploadFile(currentFile.workspace, assetDir, file)
         if (onProgress !== undefined) onProgress(i + 1, imageKeys.length)
-        sourceMap.set(key, (reportDir !== '' ? './' : '') + reportName + '_assets/pdf_' + timestamp + '/' + fileName)
+        sourceMap.set(key, (reportDir !== '' ? './' : '') + reportName + '_assets/pdf_' + execution + '/' + fileName)
     }
     return rewriteImportedImageSources(elements, sourceMap)
-}
-
-function timestampForPath(date: Date): string {
-    const y = date.getFullYear()
-    const m = pad2(date.getMonth() + 1)
-    const d = pad2(date.getDate())
-    const h = pad2(date.getHours())
-    const min = pad2(date.getMinutes())
-    const s = pad2(date.getSeconds())
-    return '' + y + m + d + h + min + s
-}
-
-function pad2(value: number): string {
-    return value < 10 ? '0' + value : String(value)
 }

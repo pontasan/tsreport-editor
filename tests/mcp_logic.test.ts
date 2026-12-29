@@ -6,6 +6,7 @@ import { decodePng } from 'tsreport-core'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { AuthenticationException } from '../src/lib/common/exception/authentication_exception'
 import { ForbiddenException } from '../src/lib/common/exception/forbidden_exception'
+import { withPdfSlot } from '../src/lib/server/logic/pdf_jobs'
 import { McpLogic, type JsonRpcResponse, type McpAccess, type McpContext } from '../src/lib/server/logic/mcp_logic'
 import type { WorkspaceAccess, IncomingShare } from '../src/lib/server/logic/workspace_access_logic'
 import type { UserAccount } from '../src/lib/server/entity/user_account'
@@ -321,7 +322,12 @@ describe('McpLogic.handleMessage protocol', function () {
 // Workspace tools operating against the account's own workspace (OWN_KEY).
 describe('McpLogic tools/call', function () {
     let workspacesRoot = ''
-    const context: McpContext = { access: ownerAccess() }
+    const client = { query: async () => ({ rows: [{ acquired: true }] }) } as unknown as ClientBase
+    const context: McpContext = {
+        access: ownerAccess(),
+        runPdf: run => withPdfSlot(client, undefined, run),
+        refreshPdfAccess: async () => ownerAccess().workspaceAccess!,
+    }
     const invoiceTemplate = createTemplate('invoice', [createStaticTextElement('請求書'), createTextFieldElement('row.name')])
 
     beforeAll(async function () {
@@ -626,6 +632,19 @@ describe('McpLogic tools/call', function () {
         const texts = elements.filter(function (el) { return el.kind === 'staticText' }).map(function (el) { return el.text })
         expect(texts).toContain('請求書')
         expect(texts).toContain('商品A')
+    })
+
+    test('import_pdf publishes a complete directory once and rejects replacement', async function () {
+        const args = { workspace: OWN_KEY, pdfPath: 'design.pdf', templatePath: 'reports/collection.report', allPages: true }
+        const value = parseTextContent(await callTool(context, 'import_pdf', args))
+        expect(value).toEqual({ directory: 'reports/collection_pages', pageCount: 1 })
+        const file = join(workspacesRoot, OWN_KEY, 'reports/collection_pages/page-000001.report')
+        const report = JSON.parse(await readFile(file, 'utf8'))
+        expect(report.pageSettings.width).toBe(200)
+        expect(report.bands.find((band: { type: string }) => band.type === 'detail').elements.length).toBeGreaterThan(0)
+        expect(expectToolError(await callTool(context, 'import_pdf', args))).toContain('already exists')
+        expect(expectToolError(await callTool(context, 'import_pdf', { ...args, page: 0 }))).toContain('allPages')
+        expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(report)
     })
 
     test('import_pdf distributes the elements into the given band regions', async function () {

@@ -24,14 +24,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // never parse payloads. Requests without credentials are accepted with a
     // guide-only access so an AI client can call get_started and learn the
     // setup procedure; wrong credentials are rejected outright.
+    const credentials = {
+        authorization: req.headers.get('authorization') ?? '',
+        account: req.headers.get('x-mcp-account') ?? '',
+        key: req.headers.get('x-mcp-key') ?? ''
+    }
     let access: McpAccess
     try {
         access = await DbUtils.transaction(async function (client) {
-            return await McpLogic.checkMcpAccess(client, {
-                authorization: req.headers.get('authorization') ?? '',
-                account: req.headers.get('x-mcp-account') ?? '',
-                key: req.headers.get('x-mcp-key') ?? ''
-            })
+            return await McpLogic.checkMcpAccess(client, credentials)
         })
     } catch (e) {
         if (e instanceof AuthenticationException) {
@@ -61,7 +62,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     try {
-        const response = await McpLogic.handleMessage(message, { access, ...buildMcpDbHooks(access) })
+        const response = await McpLogic.handleMessage(message, { access, ...buildMcpDbHooks(access, credentials, req.signal) })
         if (response === null) {
             // Notification accepted: no response body per the Streamable HTTP transport.
             return new NextResponse(null, { status: 202 })

@@ -166,6 +166,61 @@ beforeAll(async function () {
 
 describe('MCP account+key authentication (live)', function () {
 
+    it('streams same-named PDFs in separate workspaces and publishes a contested import only once', async function () {
+        const stem = 'pdf-' + randomBytes(8).toString('hex')
+        const path = stem + '.pdf'
+        const owner = await login('admin', 'pass') as string
+        const other = await login('test', 'pass') as string
+        function upload(workspace: string, cookie: string, width: number, csrf = CSRF) {
+            let pdf = '%PDF-1.7\n'
+            let xref = 'xref\n0 5\n0000000000 65535 f \n'
+            const objects = [
+                '<< /Type /Catalog /Pages 2 0 R >>',
+                '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+                '<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 ' + width + ' 300] >>',
+                '<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 400 300] >>',
+            ]
+            for (let i = 0; i < objects.length; i++) {
+                xref += String(pdf.length).padStart(10, '0') + ' 00000 n \n'
+                pdf += (i + 1) + ' 0 obj\n' + objects[i] + '\nendobj\n'
+            }
+            pdf += xref + 'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n' + pdf.length + '\n%%EOF\n'
+            return fetch(BASE + '/api/pdf-upload?' + new URLSearchParams({ workspace, path }), {
+                method: 'POST',
+                headers: { cookie, 'Content-Type': 'application/pdf', 'X-TemplateV3-Csrf-Token': csrf },
+                body: pdf,
+            })
+        }
+        function convert(endpoint: string, workspace: string, allPages: boolean, page?: number) {
+            const account = workspace === testKey ? 'test' : 'admin'
+            return mcp(endpoint, 'tools/call', {
+                name: 'import_pdf',
+                arguments: { workspace, pdfPath: path, templatePath: stem + '.report', allPages, page },
+            }, authHeaders(account, account + '-mcp-key'))
+        }
+        const api = BASE + '/api/mcp'
+        const dedicated = MCP_PORT_BASE + '/'
+        try {
+            expect((await upload(testKey, other, 123, 'invalid')).status).toBe(403)
+            expect((await upload(adminKey, other, 123)).status).toBe(403)
+            const uploads = await Promise.all([upload(testKey, other, 120), upload(adminKey, owner, 220)])
+            expect(uploads.map(r => r.status)).toEqual([200, 200])
+            const pages = await Promise.all([convert(api, testKey, false), convert(dedicated, adminKey, false), convert(api, testKey, false, 1)])
+            expect(pages.map(r => JSON.parse(r.body.result.content[0].text).pageSettings.width)).toEqual([120, 220, 400])
+            const race = await Promise.all([convert(api, testKey, true), convert(dedicated, testKey, true)])
+            const results = race.map(r => r.body.result)
+            expect(results.filter(r => r.isError)).toHaveLength(1)
+            expect(results.find(r => r.isError).content[0].text).toContain('already exists')
+            expect(JSON.parse(results.find(r => !r.isError).content[0].text)).toEqual({ directory: stem + '_pages', pageCount: 2 })
+        } finally {
+            for (const [workspace, cookie, entry] of [[adminKey, owner, path], [testKey, other, path], [testKey, other, stem + '_pages']]) {
+                await fetch(BASE + '/api/workspace/' + workspace + '/files/' + entry, {
+                    method: 'DELETE', headers: { cookie, 'X-TemplateV3-Csrf-Token': CSRF },
+                })
+            }
+        }
+    })
+
     it('GET /api/mcp returns the setup guide without authentication', async function () {
         const res = await fetch(`${BASE}/api/mcp`)
         expect(res.status).toBe(200)

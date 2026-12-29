@@ -21,6 +21,11 @@
     "url": "https://github.com/pontasan/tsreport-editor/issues"
   },
   "scripts": {
+    "build:pdf-worker": "rolldown lib/server/logic/pdf_import_worker.ts --platform node --format cjs --file build/pdf-import.cjs",
+    "predev": "npm run build:pdf-worker",
+    "predev:webpack": "npm run build:pdf-worker",
+    "prebuild": "npm run build:pdf-worker",
+    "pretest": "npm run build:pdf-worker",
     "dev": "next dev --turbopack",
     "dev:webpack": "next dev --webpack",
     "build": "next build --webpack",
@@ -67,6 +72,7 @@
     "@types/uuid": "^10.0.0",
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.3",
+    "rolldown": "^1.6.0",
     "typescript": "^5",
     "vitest": "^5.1.2"
   },

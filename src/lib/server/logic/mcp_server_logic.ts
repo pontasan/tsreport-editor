@@ -156,14 +156,15 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
 }
 
 async function handlePost(req: IncomingMessage, body: Buffer, res: ServerResponse): Promise<void> {
+    const credentials = {
+        authorization: headerValue(req, 'authorization'),
+        account: headerValue(req, 'x-mcp-account'),
+        key: headerValue(req, 'x-mcp-key')
+    }
     let access: McpAccess
     try {
         access = await DbUtils.transaction(async function (client) {
-            return await McpLogic.checkMcpAccess(client, {
-                authorization: headerValue(req, 'authorization'),
-                account: headerValue(req, 'x-mcp-account'),
-                key: headerValue(req, 'x-mcp-key')
-            })
+            return await McpLogic.checkMcpAccess(client, credentials)
         })
     } catch (e) {
         if (e instanceof AuthenticationException) {
@@ -188,7 +189,9 @@ async function handlePost(req: IncomingMessage, body: Buffer, res: ServerRespons
         return
     }
 
-    const response = await McpLogic.handleMessage(message, { access, ...buildMcpDbHooks(access) })
+    const controller = new AbortController()
+    res.once('close', function () { if (!res.writableFinished) controller.abort() })
+    const response = await McpLogic.handleMessage(message, { access, ...buildMcpDbHooks(access, credentials, controller.signal) })
     if (response === null) {
         res.writeHead(202)
         res.end()

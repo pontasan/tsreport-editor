@@ -2,7 +2,9 @@ import { DbUtils } from '@/lib/server/utils/db_utils'
 import { FolderShareLogic } from './folder_share_logic'
 import { WorkspaceActivityLogic } from './workspace_activity_logic'
 import { PrintHistoryLogic } from './print_history_logic'
-import type { McpAccess } from './mcp_logic'
+import { withPdfSlot, type PdfRunner } from './pdf_jobs'
+import type { WorkspaceAccess } from './workspace_access_logic'
+import { McpLogic, type McpAccess } from './mcp_logic'
 
 // The database-backed side effects an MCP transport hands to
 // McpLogic.handleMessage. McpLogic's tools are deliberately database-free (so
@@ -10,15 +12,25 @@ import type { McpAccess } from './mcp_logic'
 // transports (the Next route and the dedicated listener) so the two can never
 // diverge on the security-relevant share follow or the print history record.
 export type McpDbHooks = {
+    runPdf: PdfRunner
+    refreshPdfAccess: () => Promise<WorkspaceAccess>
     onFileEvent: (workspace: string, path: string, action: 'save' | 'delete', isDirectory: boolean) => Promise<void>,
     onFileMove: (workspace: string, previousPath: string, path: string, isDirectory: boolean) => Promise<void>,
     onDraftEvent: (workspace: string, path: string, draftKind: 'report' | 'json', content: string) => Promise<void>,
     recordPrint: (workspace: string, templatePath: string, format: string, pdfBytes: Uint8Array) => Promise<void>,
 }
 
-export function buildMcpDbHooks(access: McpAccess): McpDbHooks {
+export function buildMcpDbHooks(access: McpAccess, credentials: McpLogic.McpCredentials, signal: AbortSignal): McpDbHooks {
     const account = access.user !== null ? access.user.userId : ''
     return {
+        runPdf: async function (run) {
+            return DbUtils.transaction(client => withPdfSlot(client, signal, run))
+        },
+        refreshPdfAccess: async function () {
+            const current = await DbUtils.transaction(client => McpLogic.checkMcpAccess(client, credentials))
+            if (!current.workspaceAccess || current.user?.id !== access.user?.id) throw new Error('PDF import requires authentication')
+            return current.workspaceAccess
+        },
         onFileEvent: async function (workspace, path, action, isDirectory) {
             await DbUtils.transaction(async function (client) {
                 if (action === 'delete' && isDirectory) {

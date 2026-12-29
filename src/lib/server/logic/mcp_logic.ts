@@ -8,11 +8,7 @@ import { basename, dirname, join } from 'path'
 import { ClientBase } from 'pg'
 import { normalizeTemplate, type BandType, type ReportTemplate as EditorTemplate, type TemplateElement } from '../../../app/[lang]/editor/reducer'
 import { convertEditorTemplateToCore } from '../../../app/[lang]/editor/template_converter'
-import {
-    convertImportedPageToEditorElements, createPdfImportPageSettings, fitTextElementsToAssignedFonts,
-    splitElementsIntoBandRegions, type PdfFontAssignments, type PdfImportBandRegion,
-} from '../../../app/[lang]/editor/pdf_import_converter'
-import { matchFontName } from '../../../app/[lang]/editor/font_name_matcher'
+import { convertPdf, fileRevision, type PdfRunner } from './pdf_jobs'
 import { AuthenticationException } from '@/lib/common/exception/authentication_exception'
 import { BusinessException } from '@/lib/common/exception/business_exception'
 import { SystemPropertyDao } from '@/lib/server/dao/SystemProperty'
@@ -20,11 +16,11 @@ import { UserAccountDao } from '@/lib/server/dao/user_account'
 import { secretEquals } from '@/lib/server/utils/secret_compare'
 import { UserAccount } from '@/lib/server/entity/user_account'
 import { ForbiddenException } from '@/lib/common/exception/forbidden_exception'
-import { PdfImporter, render, SvgBackend, type FontMap, type RenderNode } from 'tsreport-core'
+import { render, SvgBackend, type RenderNode } from 'tsreport-core'
 import { TemplateValidationLogic } from './template_validation_logic'
 import { TEMPLATE_SCHEMA } from './mcp_template_schema'
 import { DEFAULT_FONT_ID, MATH_FONT_ID, ReportBatchLogic } from './report_batch_logic'
-import { ensureFont, fontDirForAccount, listAccountFontIds } from './font_resolver'
+import { fontDirForAccount, listAccountFontIds } from './font_resolver'
 import { WorkspaceAccess, WorkspaceAccessLogic } from './workspace_access_logic'
 import { WorkspacePaths } from './workspace_paths'
 import { UserAdminLogic } from './user_admin_logic'
@@ -47,6 +43,8 @@ export type McpAccess = {
 }
 
 export type McpContext = {
+    runPdf?: PdfRunner
+    refreshPdfAccess?: () => Promise<WorkspaceAccess>
     access: McpAccess
     // Transport-provided hook invoked after a tool wrote or deleted a workspace
     // file (used to broadcast MCP activity to open editors, and to follow folder
@@ -433,7 +431,7 @@ const TOOLS: ToolContent[] = [
             + 'into editor template content with high fidelity — use this instead of rebuilding a PDF design '
             + 'by eye. Text becomes editable staticText (fonts auto-matched against the account fonts, low '
             + 'scores flagged), vector art becomes path elements, raster images are extracted and saved under '
-            + '"<report name>_assets/pdf_<timestamp>/" next to templatePath with sources already rewritten to '
+            + '"<report name>_assets/pdf_<execution-id>/" next to templatePath with sources already rewritten to '
             + 'relative paths. Returns the exact pageSettings for the PDF page and either "elements" '
             + '(absolute page coordinates, y measured from the page top) or, when bandRegions is given, '
             + '"bands" with the elements distributed into those bands (each element lands in the band with '
@@ -453,6 +451,7 @@ const TOOLS: ToolContent[] = [
                         + 'images are saved next to it and referenced relative to it'
                 },
                 page: { type: 'number', description: '0-based page index (default 0); the result reports pageCount' },
+                allPages: { type: 'boolean', description: 'Import every page as an editable .report in a new <template stem>_pages directory. Returns only the directory and pageCount. Mutually exclusive with page and bandRegions.' },
                 bandRegions: {
                     type: 'array',
                     description: 'Optional top-to-bottom band split of the page. Heights are pt and should sum '
@@ -1111,11 +1110,22 @@ async function saveWorkspaceFile(args: Record<string, unknown>, context: McpCont
     }
     WorkspaceAccessLogic.checkWrite(requireAccess(context), workspace, path)
     const filePath = resolveWorkspaceFilePath(context, workspace, path)
-    await mkdir(dirname(filePath), { recursive: true })
-    if (contentBase64 !== '') {
-        await writeFile(filePath, Buffer.from(contentBase64, 'base64'))
+    const bytes = contentBase64 !== '' ? Buffer.from(contentBase64, 'base64') : Buffer.from(contentText)
+    if (/\.pdf$/i.test(path)) {
+        if (!context.runPdf || !context.refreshPdfAccess) throw new Error('PDF upload execution context is required')
+        const refresh = context.refreshPdfAccess
+        const revision = await fileRevision(filePath)
+        await context.runPdf(async function (job) {
+            const staged = join(job.directory, 'original')
+            await writeFile(staged, bytes, { flag: 'wx' })
+            await job.publish(staged, filePath, revision, async function () {
+                WorkspaceAccessLogic.checkWrite(await refresh(), workspace, path)
+                await mkdir(dirname(filePath), { recursive: true })
+            })
+        })
     } else {
-        await writeFile(filePath, contentText)
+        await mkdir(dirname(filePath), { recursive: true })
+        await writeFile(filePath, bytes)
     }
     const s = await stat(filePath)
     if (context.onFileEvent) {
@@ -1226,12 +1236,6 @@ function listFonts(context: McpContext): ToolResult {
 }
 
 // Font directory of the MCP-authenticated account.
-const IMPORT_REGION_BAND_TYPES = new Set<string>(['title', 'pageHeader', 'columnHeader', 'detail', 'columnFooter', 'pageFooter', 'summary'])
-
-// Converts a PDF page into editor template content using the exact pipeline
-// of the editor's PDF import dialog (converter, font matching, text fitting,
-// band splitting), so an AI client reproduces a design original with the
-// same fidelity a human gets in the editor.
 async function importPdf(args: Record<string, unknown>, context: McpContext): Promise<ToolResult> {
     const access = requireAccess(context)
     const workspace = stringArg(args, 'workspace')
@@ -1249,123 +1253,51 @@ async function importPdf(args: Record<string, unknown>, context: McpContext): Pr
         throw new BusinessException('page は 0 以上の整数で指定してください')
     }
     const pageIndex = pageValue === undefined ? 0 : pageValue
-    const pdfBytes = await readFile(resolveWorkspaceFilePath(context, workspace, pdfPath))
-    const importer = PdfImporter.open(new Uint8Array(pdfBytes.buffer, pdfBytes.byteOffset, pdfBytes.byteLength))
-    if (pageIndex >= importer.pageCount) {
-        throw new BusinessException('page が範囲外です（0〜' + (importer.pageCount - 1) + '）')
-    }
-    const imported = importer.importPage(pageIndex)
-
-    // Match the PDF fonts against the account fonts (same matcher as the editor)
+    if (args.allPages !== undefined && typeof args.allPages !== 'boolean') throw new BusinessException('allPages must be boolean')
+    const allPages = args.allPages === true
+    if (allPages && (pageValue !== undefined || args.bandRegions !== undefined)) throw new BusinessException('allPages cannot be combined with page or bandRegions')
+    if (!context.runPdf || !context.refreshPdfAccess) throw new Error('PDF import execution context is required')
+    const refresh = context.refreshPdfAccess
     const fontDir = accountFontDir(context)
-    const candidates = listAccountFontIds(fontDir).map(function (name) { return { name } })
-    const assignments: PdfFontAssignments = {}
-    const fonts = imported.fonts.map(function (info) {
-        const match = matchFontName(info, candidates, DEFAULT_FONT_ID)
-        assignments[info.familyName] = match.fontName
-        assignments[info.baseFont] = match.fontName
-        return { pdfFont: info.familyName, baseFont: info.baseFont, assigned: match.fontName, score: round2(match.score), warning: match.warning }
-    })
-
-    const conversion = convertImportedPageToEditorElements(imported, 1, assignments)
-
-    // Substituted fonts can be wider than the PDF metrics; grow the text
-    // boxes with the real metrics of the assigned fonts (editor parity)
-    const fontMap: FontMap = new Map()
-    ensureFont(fontMap, DEFAULT_FONT_ID, fontDir)
-    for (let i = 0; i < fonts.length; i++) ensureFont(fontMap, fonts[i].assigned, fontDir)
-    const fallbackMeasurer = fontMap.get(DEFAULT_FONT_ID)
-    if (fallbackMeasurer === undefined) {
-        throw new BusinessException('既定フォントが読み込めません')
-    }
-    fitTextElementsToAssignedFonts(conversion.elements, function (fontFamily, text, fontSize) {
-        const measurer = fontMap.get(fontFamily) ?? fallbackMeasurer
-        return measurer.measure(text, fontSize).width
-    })
-
-    // Save the extracted raster images next to the destination template and
-    // rewrite the element sources to template-relative paths
-    const imageKeys = Object.keys(imported.images)
-    const savedImages: string[] = []
-    let elements = conversion.elements
-    if (imageKeys.length > 0) {
-        const slash = templatePath.lastIndexOf('/')
-        const templateDir = slash === -1 ? '' : templatePath.substring(0, slash)
-        const reportName = templatePath.substring(slash + 1).replace(/\.report$/, '')
-        const relativeDir = reportName + '_assets/pdf_' + importTimestamp(new Date())
-        const sourceMap = new Map<string, string>()
-        for (let i = 0; i < imageKeys.length; i++) {
-            const key = imageKeys[i]
-            const lower = key.toLowerCase()
-            const extension = lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'jpg' : 'png'
-            const fileName = 'img_' + i + '.' + extension
-            const workspaceRelative = (templateDir !== '' ? templateDir + '/' : '') + relativeDir + '/' + fileName
-            WorkspaceAccessLogic.checkWrite(access, workspace, workspaceRelative)
-            const absolute = resolveWorkspaceFilePath(context, workspace, workspaceRelative)
-            await mkdir(dirname(absolute), { recursive: true })
-            await writeFile(absolute, Buffer.from(imported.images[key]))
-            if (context.onFileEvent) {
-                await context.onFileEvent(workspace, workspaceRelative, 'save', false)
+    const file = resolveWorkspaceFilePath(context, workspace, pdfPath)
+    const before = await fileRevision(file)
+    if (!before) throw new BusinessException('PDFが見つかりません。')
+    return await context.runPdf(async function (job) {
+        const stem = templatePath.slice(0, -'.report'.length)
+        const output = allPages ? stem + '_pages' : stem + '_assets/pdf_' + job.id
+        const destination = resolveWorkspaceFilePath(context, workspace, output)
+        const prefix = allPages ? './assets/' : (templatePath.includes('/') ? './' : '') + basename(stem) + '_assets/pdf_' + job.id + '/'
+        const current = await refresh()
+        WorkspaceAccessLogic.checkRead(current, workspace, pdfPath)
+        if (allPages) WorkspaceAccessLogic.checkWrite(current, workspace, output)
+        if (allPages && await fileRevision(destination) !== null) throw new BusinessException('PDF import destination already exists')
+        const converted = await convertPdf(job, { file, fontDir, page: pageIndex, allPages, assetPrefix: prefix, bandRegions: args.bandRegions })
+        const latest = await refresh()
+        WorkspaceAccessLogic.checkRead(latest, workspace, pdfPath)
+        if (before !== await fileRevision(file)) throw new BusinessException('PDF changed during import')
+        const images = converted.images.map(function (name) { return output + '/' + name })
+        job.signal?.throwIfAborted()
+        if (allPages || images.length) {
+            WorkspaceAccessLogic.checkWrite(latest, workspace, output)
+            await mkdir(dirname(destination), { recursive: true })
+            job.signal?.throwIfAborted()
+            // Publish the non-empty directory in one rename on the workspace volume.
+            // Another completed import cannot be replaced by a directory rename.
+            try {
+                await rename(join(job.directory, 'result'), destination)
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code
+                if (code === 'EEXIST' || code === 'ENOTEMPTY') throw new BusinessException('PDF import destination already exists')
+                throw error
             }
-            sourceMap.set(key, (templateDir !== '' ? './' : '') + relativeDir + '/' + fileName)
-            savedImages.push(workspaceRelative)
+            if (context.onFileEvent) {
+                if (allPages) await context.onFileEvent(workspace, output, 'save', true)
+                for (const image of images) await context.onFileEvent(workspace, image, 'save', false)
+            }
         }
-        elements = rewriteImportedImageSources(elements, sourceMap)
-    }
-
-    const pageSettings = createPdfImportPageSettings(imported.width, imported.height)
-    const result: Record<string, unknown> = {
-        pageCount: importer.pageCount,
-        page: pageIndex,
-        pageSettings,
-        fonts,
-        images: savedImages,
-        nextElementIdCounter: conversion.nextElementIdCounter,
-    }
-    const bandRegionsValue = args.bandRegions
-    if (bandRegionsValue !== undefined) {
-        result.bands = splitImportedElements(elements, bandRegionsValue)
-    } else {
-        result.elements = elements
-    }
-    return textResult(result)
-}
-
-// Validates the bandRegions argument and splits the imported elements with
-// the editor's area-score band assignment (band heights fitted to content).
-function splitImportedElements(elements: TemplateElement[], bandRegionsValue: unknown): { type: BandType, height: number, elements: TemplateElement[] }[] {
-    if (!Array.isArray(bandRegionsValue) || bandRegionsValue.length === 0) {
-        throw new BusinessException('bandRegions は 1 件以上の配列で指定してください')
-    }
-    const regions: PdfImportBandRegion[] = []
-    let top = 0
-    for (let i = 0; i < bandRegionsValue.length; i++) {
-        const entry = bandRegionsValue[i] as Record<string, unknown>
-        if (!isRecord(entry) || typeof entry.type !== 'string' || !IMPORT_REGION_BAND_TYPES.has(entry.type)
-            || typeof entry.height !== 'number' || !(entry.height > 0)) {
-            throw new BusinessException('bandRegions の要素は { type: バンド種別, height: 正の数 } で指定してください')
-        }
-        regions.push({ type: entry.type as BandType, top, height: entry.height })
-        top += entry.height
-    }
-    return splitElementsIntoBandRegions(elements, regions).map(function (content) {
-        return { type: content.type, height: content.height, elements: content.elements }
+        if (allPages) return textResult({ directory: output, pageCount: converted.pageCount })
+        return textResult({ pageCount: converted.pageCount, page: pageIndex, images, ...converted.result })
     })
-}
-
-function rewriteImportedImageSources(elements: TemplateElement[], sourceMap: Map<string, string>): TemplateElement[] {
-    return elements.map(function (element) {
-        const nextSource = element.kind === 'image' ? sourceMap.get(element.source) : undefined
-        const children = element.children.length > 0 ? rewriteImportedImageSources(element.children, sourceMap) : element.children
-        if (nextSource !== undefined) return { ...element, source: nextSource, children }
-        if (children !== element.children) return { ...element, children }
-        return element
-    })
-}
-
-function importTimestamp(date: Date): string {
-    const pad = function (value: number): string { return value < 10 ? '0' + value : String(value) }
-    return '' + date.getFullYear() + pad(date.getMonth() + 1) + pad(date.getDate()) + pad(date.getHours()) + pad(date.getMinutes()) + pad(date.getSeconds())
 }
 
 function accountFontDir(context: McpContext): string {

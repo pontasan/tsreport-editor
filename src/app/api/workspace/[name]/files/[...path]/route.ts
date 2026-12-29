@@ -1,7 +1,8 @@
 // File delivery, delete, and rename API. The [name] segment is the owning
 // account's workspaceKey.
 
-import { readFile, rename, rm, stat } from 'fs/promises'
+import { openAsBlob } from 'node:fs'
+import { rename, rm, stat } from 'fs/promises'
 import { dirname, join } from 'path'
 import { BusinessException } from '@/lib/common/exception/business_exception'
 import { ServerExceptionHandler } from '@/lib/server/exception/server_exception_handler'
@@ -32,15 +33,14 @@ export async function GET(
             throw new BusinessException('対象が見つかりません')
         }
 
-        const data = await readFile(targetPath)
-        const result = detectFileType(data)
-
+        // File signatures, including the SVG probe, use only the first KiB.
+        const file = await openAsBlob(targetPath)
+        const result = detectFileType(Buffer.from(await file.slice(0, 1024).arrayBuffer()))
         if (request.nextUrl.searchParams.has('info')) {
             return NextResponse.json({ category: result.category, mimeType: result.mimeType })
         }
-
-        return new NextResponse(data, {
-            headers: { 'Content-Type': result.mimeType }
+        return new NextResponse(file, {
+            headers: { 'Content-Type': result.mimeType },
         })
     })
 }

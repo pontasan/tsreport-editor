@@ -2,7 +2,7 @@ import { create as createErrorInfo } from "@/lib/common/exception/error_info";
 import { SUPPORTED_LANGUAGE_CODES, DEFAULT_LANGUAGE_CODE } from "@/lib/common/i18n/languages";
 import Negotiator from "negotiator";
 import { NextRequest, NextResponse } from "next/server";
-import { StringUtils } from "./lib/common/utils/string_utils";
+import { hasValidCsrfToken } from './lib/server/utils/request_csrf'
 
 const ENABLE_CSRF = true // Enable CSRF protection for cookie-authenticated state-changing APIs
 // State-changing HTTP methods that must carry a valid CSRF token.
@@ -142,9 +142,7 @@ function handleAPI(request: NextRequest) {
     const isExempt = CSRF_EXEMPT_EXACT.has(pathname)
         || CSRF_EXEMPT_PREFIXES.some(function (prefix) { return pathname.startsWith(prefix) })
     if (CSRF_PROTECTED_METHODS.has(request.method) && !isExempt) {
-        const cookieToken = request.cookies.has('csrf_token') ? StringUtils.nvl(request.cookies.get('csrf_token')!.value) : ''
-        const headerToken = StringUtils.nvl(request.headers.get('X-TemplateV3-Csrf-Token'))
-        if (cookieToken === '' || cookieToken !== headerToken) {
+        if (!hasValidCsrfToken(request)) {
             // 403: Forbidden
             return wrapNextResponse(NextResponse.json({
                 ...createErrorInfo(),
@@ -165,7 +163,7 @@ function wrapNextResponse<T>(response: NextResponse<T>): NextResponse<T> {
 export const config = {
     // runtime: 'nodejs',
     matcher: [
-        // Skip all internal paths (_next)
-        '/((?!_next).*)'
+        // The streaming upload verifies CSRF in its handler to avoid cloning the body.
+        '/((?!_next|api/pdf-upload$).*)'
     ]
 }
