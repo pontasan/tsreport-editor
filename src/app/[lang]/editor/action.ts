@@ -6,13 +6,13 @@ import { BusinessException } from '@/lib/common/exception/business_exception'
 import { MAX_FONT_FILE_BYTES } from '@/lib/common/font_files'
 import { UserAccountVO } from '@/lib/common/vo/entity/user_account'
 import { DisplayUnit } from '@/lib/common/utils/unit_utils'
+import { openReportDocument, saveReportDocument, reportModel } from 'tsreport-core'
 import { parseTemplateJson, stringifyTemplateJson } from '@/lib/common/utils/template_json'
 import type { LanguageCode } from '@/lib/common/i18n/languages'
 import {
     ActionType,
     Band,
     createDefaultElement,
-    createDefaultTemplate,
     ElementKind,
     ElementStyle,
     PageSettings,
@@ -25,6 +25,9 @@ import {
 } from './reducer'
 import type { PathSubpath } from './path_model'
 import type { OpenReportTemplate } from './subreport_support'
+
+export type LayoutFile = { workspace: string; path: string; canWrite: boolean; revision: string }
+export type LayoutRequest = { workspace: string; path: string; create: boolean; canWrite: boolean; sourceJson?: { workspace: string; path: string } }
 
 export type JsonFileInfo = {
     path: string
@@ -408,7 +411,7 @@ export namespace Action {
     
     export function updateReportSettings(
         dispatch: React.Dispatch<ActionType>,
-        settings: Partial<Pick<ReportTemplate, 'name' | 'layoutMode' | 'reflow' | 'titleNewPage' | 'summaryNewPage' | 'summaryWithPageHeaderAndFooter' | 'testDataPath'>>
+        settings: Partial<Pick<ReportTemplate, 'name' | 'layoutMode' | 'reflow' | 'titleNewPage' | 'summaryNewPage' | 'summaryWithPageHeaderAndFooter' | 'testDataPath' | 'underlay'>>
     ) {
         dispatch({ type: 'UPDATE_REPORT_SETTINGS', payload: { settings } })
     }
@@ -532,12 +535,12 @@ export namespace Action {
     // Save report template as JSON.
     
     export async function saveTemplateAsNew(
-        workspace: string, path: string, fileName: string, template: ReportTemplate
+        workspace: string, path: string, fileName: string, template: ReportTemplate, create = false
     ): Promise<void> {
-        const json = stringifyTemplateJson(template, 2)
+        const json = saveReportDocument(template, 2)
         const blob = new Blob([json], { type: 'application/json' })
         const file = new File([blob], fileName, { type: 'application/json' })
-        await uploadFile(workspace, path, file)
+        await uploadFile(workspace, path, file, create)
     }
 
     // Creates a new report file inside `folder` with the given content. The
@@ -564,7 +567,7 @@ export namespace Action {
             '/api/workspace/' + encodeURIComponent(workspace)
             + '/files/' + encodeURIComponent(filePath)
         )
-        return parseTemplateJson(await res.text()) as ReportTemplate
+        return openReportDocument(await res.text())
     }
 
     export async function resolveSubreportTemplates(
@@ -581,9 +584,10 @@ export namespace Action {
                 headers: { 'Content-Type': 'application/json' },
                 body: stringifyTemplateJson({
                     rootPath,
-                    rootTemplate,
+                    rootTemplate: reportModel.withoutReportUnderlay(rootTemplate),
                     templateExpression,
-                    openReportTemplates,
+                    openReportTemplates: openReportTemplates.map(({ path, template }) =>
+                        ({ path, template: reportModel.withoutReportUnderlay(template) })),
                 }),
             }
         )
@@ -646,9 +650,30 @@ export namespace Action {
         })
     }
 
+    export async function saveLayout(file: Omit<LayoutFile, 'revision'> & { revision?: string }, content: Blob, signal?: AbortSignal): Promise<LayoutFile> {
+        const query = new URLSearchParams({ workspace: file.workspace, path: file.path })
+        const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' }
+        if (file.revision) headers['X-Layout-Revision'] = file.revision
+        const response = await fetchProxy('/api/layout-upload?' + query, { method: 'POST', headers, body: content, signal })
+        const { revision } = await response.json()
+        return { workspace: file.workspace, path: file.path, canWrite: file.canWrite, revision }
+    }
+
+    export async function loadLayout(request: LayoutRequest, signal: AbortSignal) {
+        const response = await fetchProxy('/api/workspace/' + encodeURIComponent(request.workspace) + '/files/' +
+            encodeURIComponent(request.path), { signal, cache: 'no-store' })
+        const revision = response.headers.get('X-Layout-Revision')
+        if (!revision) throw new Error('Missing layout revision')
+        return { file: { ...request, revision }, content: await response.blob() }
+    }
+
     // Upload file.
     
-    export async function uploadFile(workspace: string, path: string, file: File): Promise<void> {
+    export async function uploadFile(workspace: string, path: string, file: File, create = false): Promise<void> {
+        if (/\.layout$/i.test(file.name)) {
+            await saveLayout({ workspace, path: path ? path + '/' + file.name : file.name, canWrite: true }, file)
+            return
+        }
         if (/\.pdf$/i.test(file.name)) {
             const query = new URLSearchParams({ workspace, path: path === '' ? file.name : path + '/' + file.name })
             await fetchProxy('/api/pdf-upload?' + query, {
@@ -660,6 +685,7 @@ export namespace Action {
         }
         const formData = new FormData()
         formData.append('file', file)
+        if (create) formData.append('create', 'true')
         if (path !== '') formData.append('path', path)
         await fetchProxy('/api/workspace/' + encodeURIComponent(workspace) + '/files', {
             method: 'POST',
@@ -687,17 +713,23 @@ export namespace Action {
 
     // Load JSON file.
     
+    export async function loadLinkedJson(workspace: string, filePath: string): Promise<string | undefined> {
+        const res = await fetchProxy('/api/workspace/' + encodeURIComponent(workspace)
+            + '/files/' + encodeURIComponent(filePath) + '?linked', { cache: 'no-store' })
+        return res.headers.get('X-Linked-File') === 'missing' ? undefined : res.text()
+    }
+
     export async function loadJsonFile(workspace: string, filePath: string): Promise<string> {
         const res = await fetchProxy(
             '/api/workspace/' + encodeURIComponent(workspace)
-            + '/files/' + encodeURIComponent(filePath)
+            + '/files/' + encodeURIComponent(filePath), { cache: 'no-store' }
         )
         return await res.text()
     }
 
     // Save JSON file.
     
-    export async function saveJsonFile(workspace: string, filePath: string, content: string): Promise<void> {
+    export async function saveJsonFile(workspace: string, filePath: string, content: string, create = false): Promise<void> {
         const fileName = filePath.indexOf('/') !== -1
             ? filePath.substring(filePath.lastIndexOf('/') + 1)
             : filePath
@@ -706,7 +738,7 @@ export namespace Action {
             : ''
         const blob = new Blob([content], { type: 'application/json' })
         const file = new File([blob], fileName, { type: 'application/json' })
-        await uploadFile(workspace, parentPath, file)
+        await uploadFile(workspace, parentPath, file, create)
     }
 
     // Fetch JSON file list.
@@ -738,7 +770,7 @@ export namespace Action {
         const res = await fetchProxy('/api/workspace/' + encodeURIComponent(workspace) + '/template-tags', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ templatePath, tag, description, templateJson: stringifyTemplateJson(template, 2) }),
+            body: JSON.stringify({ templatePath, tag, description, templateJson: saveReportDocument(template, 2) }),
         })
         const data: { tag: TemplateTagInfo } = await res.json()
         return data.tag
@@ -757,7 +789,7 @@ export namespace Action {
             endpoint: data.tag.endpoint,
             creation: data.tag.creation,
             modification: data.tag.modification,
-            template: parseTemplateJson(data.tag.templateJson) as ReportTemplate
+            template: openReportDocument(data.tag.templateJson)
         }
     }
 
@@ -773,7 +805,7 @@ export namespace Action {
             {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ templatePath, templateJson: stringifyTemplateJson(template, 2) }),
+                body: JSON.stringify({ templatePath, templateJson: saveReportDocument(template, 2) }),
             }
         )
         const data: { tag: TemplateTagInfo } = await res.json()

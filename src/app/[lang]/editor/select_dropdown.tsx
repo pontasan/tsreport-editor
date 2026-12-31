@@ -13,11 +13,13 @@ import { useDropdownAutoClose } from './use_dropdown_auto_close'
 type OptionItem = { label: string, value: string }
 
 type Props = {
+    selectedLabel?: string
     value: string | number
     onChange: (e: { target: { value: string } }) => void
     className?: string
     disabled?: boolean
     children: ReactNode
+    scrollHeight?: string
 }
 
 function collectOptions(children: ReactNode): OptionItem[] {
@@ -54,8 +56,10 @@ export default function SelectDropdown(props: Props) {
             className={props.className}
             panelClassName="tsr-compact-dropdown-panel"
             disabled={props.disabled}
+            valueTemplate={props.selectedLabel}
             value={String(props.value)}
             options={options}
+            scrollHeight={props.scrollHeight}
             onChange={function (e) { props.onChange({ target: { value: String(e.value) } }) }}
             onShow={autoClose.onShow}
             onHide={autoClose.onHide}

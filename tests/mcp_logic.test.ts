@@ -325,7 +325,7 @@ describe('McpLogic tools/call', function () {
     const client = { query: async () => ({ rows: [{ acquired: true }] }) } as unknown as ClientBase
     const context: McpContext = {
         access: ownerAccess(),
-        runPdf: run => withPdfSlot(client, undefined, run),
+        runPdf: run => withPdfSlot(work => work(client), undefined, run),
         refreshPdfAccess: async () => ownerAccess().workspaceAccess!,
     }
     const invoiceTemplate = createTemplate('invoice', [createStaticTextElement('請求書'), createTextFieldElement('row.name')])

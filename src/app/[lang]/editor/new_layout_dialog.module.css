@@ -1,0 +1,48 @@
+.body { display: grid; gap: 1rem; font-size: .8125rem; color: #384452; }
+.body p, .body small { margin: 0; font-size: .75rem; color: #596878; overflow-wrap: anywhere; }
+.body fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
+.body legend { font-weight: 600; padding: 0 0 .55rem; }
+.error { color: #b42318; font-size: .75rem; }
+.settings .error { flex-basis: 100%; }
+.reports > div:focus { outline: 2px solid #185692; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit,minmax(7.5rem,1fr)); gap: .5rem; }
+.option { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; gap: .2rem; padding: .5rem .15rem .7rem; cursor: pointer; border: 1px solid #d2dae4; border-radius: 6px; }
+.option:hover { border-color: #719fce; }
+.option input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.option:has(:checked) { border-color: #2382dc; background: #eff7ff; box-shadow: inset 0 0 0 1px #2382dc; color: #125da7; }
+.option:has(:focus-visible) { outline: 2px solid #185692; outline-offset: 2px; }
+.option span { font-size: .72rem; color: #556579; }
+.example { display: block; width: 100%; height: 6.3rem; }
+.name, .settings label, .range label { display: grid; gap: .3rem; min-width: 0; }
+.destination { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: .65rem; }
+.fileName { display: flex; align-items: stretch; min-width: 0; }
+.fileName input { min-width: 0; flex: 1; }
+.fileName:has(span) input:not([type=radio]) { border-start-end-radius: 0; border-end-end-radius: 0; }
+.fileName span { display: flex; align-items: center; padding: 0 .5rem; background: #f4f6f8; color: #546373; border: 1px solid #ccd4dc; border-inline-start: 0; border-start-end-radius: 4px; border-end-end-radius: 4px; font-size: .8125rem; }
+.folder { display: flex; align-items: center; gap: .5rem; width: 100%; min-width: 0; height: 2rem; padding: 0 .5rem; border: 1px solid #ccd4dc; border-radius: 4px; background: white; color: inherit; font: inherit; cursor: pointer; }
+.folder:hover, .folder[aria-expanded=true] { border-color: #2382dc; background: #eff7ff; }
+.folder span { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.folder i { font-size: .8rem; }
+.folders { grid-column: 1 / -1; display: flex; flex-direction: column; height: min(28vh,14rem); border: 1px solid #dce2e8; border-radius: 4px; overflow: hidden; }
+.settings, .range { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
+.settings label, .range label { flex: 1 1 6rem; }
+.settings label:first-child { flex-grow: 2; }
+.source { display: flex; align-items: center; gap: .4rem; cursor: pointer; }
+.source strong { overflow-wrap: anywhere; }
+.body input:not([type=radio]):not([type=checkbox]), .settings select { border: 1px solid #ccd4dc; border-radius: 4px; font: inherit; color: inherit; background: white; width: 100%; min-width: 0; padding: .375rem .5rem; height: 2rem; }
+.footer { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.footer button:first-child:not(:only-child) { margin-right: auto; }
+.reports { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .7rem; }
+.reports > * { display: flex; flex-direction: column; height: min(32vh,15rem); border: 1px solid #dce2e8; border-radius: 4px; overflow: auto; margin: 0; }
+.reports ol { padding: .3rem; }
+.reports li { display: flex; gap: .2rem; align-items: center; min-width: 0; padding: .25rem; font-size: .75rem; }
+.reports li span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reports li button { font-size: .8rem; cursor: pointer; border: 0; background: transparent; color: inherit; padding: .25rem; }
+.reports li button:disabled { color: #aab4c0; }
+.reports li button:hover:not(:disabled) { background: #e4f2ff; }
+@media (max-width: 660px) {
+    .choices { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .example { height: 4rem; }
+    .reports { grid-template-columns: 1fr; }
+    .reports > * { height: 10rem; }
+}

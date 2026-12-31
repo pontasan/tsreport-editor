@@ -3,6 +3,8 @@
 
 import { readdir, stat, writeFile } from 'fs/promises'
 import { basename, join } from 'path'
+import { FileAlreadyExistsException } from '@/lib/common/exception/consistency_exception'
+import { withProofLock } from '@/lib/server/logic/proof'
 import { BusinessException } from '@/lib/common/exception/business_exception'
 import { ServerExceptionHandler } from '@/lib/server/exception/server_exception_handler'
 import { AuthLogic } from '@/lib/server/logic/auth/auth_logic'
@@ -12,11 +14,9 @@ import { uploadPdf } from '@/lib/server/logic/pdf_upload'
 import { WorkspacePaths } from '@/lib/server/logic/workspace_paths'
 import { NextUtils } from '@/lib/server/utils/next_utils'
 import { NextRequest, NextResponse } from 'next/server'
-
-// Cap a single workspace upload so an authenticated tenant cannot exhaust
-// server memory or the shared workspace volume with one oversized request.
-// Matches the account font upload limit (large CJK fonts are ~5-16MB).
-const MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+import { DbUtils } from '@/lib/server/utils/db_utils'
+import { readWorkspaceForm } from '@/lib/server/logic/workspace_form'
+import { MAX_UPLOAD_BYTES } from '@/lib/common/workspace_limits'
 
 type FileEntry = {
     name: string
@@ -68,10 +68,10 @@ export async function POST(
     request: NextRequest,
     { params }: { params: Promise<{ name: string }> }
 ) {
-    return ServerExceptionHandler.handleWithTx(async function (client) {
+    return ServerExceptionHandler.handle(async function () {
         const { name } = await params
 
-        const formData = await request.formData()
+        const formData = await readWorkspaceForm(request)
         const file = formData.get('file') as File | null
         const subPath = (formData.get('path') as string) ?? ''
 
@@ -91,30 +91,46 @@ export async function POST(
             throw new BusinessException('ファイル名が不正です')
         }
 
-        const user = await AuthLogic.checkToken(client, NextUtils.getCookie(request.cookies, 'token'))
-        const access = await WorkspaceAccessLogic.loadAccess(client, user)
         const relativeFilePath = subPath === '' ? baseName : subPath + '/' + baseName
-        WorkspaceAccessLogic.checkWrite(access, name, relativeFilePath)
-
-        const filePath = WorkspacePaths.resolveInside(name, relativeFilePath)
-
         if (/\.pdf$/i.test(baseName)) {
-            await uploadPdf(client, request, name, relativeFilePath, file.stream(), file.size)
-        } else {
-            const buffer = Buffer.from(await file.arrayBuffer())
-            await writeFile(filePath, buffer)
+            await uploadPdf(request, name, relativeFilePath, file.stream(), file.size, formData.get('create') === 'true')
+            return NextResponse.json({ name: file.name })
         }
-        // Broadcast to other open editors (the saving browser filters out its
-        // own events by the instance id it sent).
-        await WorkspaceActivityLogic.publishFile(client, {
-            workspace: name,
-            path: relativeFilePath,
-            action: 'save',
-            isDirectory: false,
-            account: user.userId,
-            via: 'editor',
-            instance: request.headers.get('x-editor-instance') ?? ''
+        return DbUtils.transaction(async function (client) {
+            const user = await AuthLogic.checkToken(client, NextUtils.getCookie(request.cookies, 'token'))
+            const access = await WorkspaceAccessLogic.loadAccess(client, user)
+            WorkspaceAccessLogic.checkWrite(access, name, relativeFilePath)
+
+            const filePath = WorkspacePaths.resolveInside(name, relativeFilePath)
+
+            if (/\.layout$/i.test(baseName)) throw new BusinessException('Use the layout upload endpoint.')
+            const buffer = Buffer.from(await file.arrayBuffer())
+            if (formData.get('create') === 'true') {
+                await withProofLock(client, name, true, async () => {
+                    const current = await AuthLogic.checkToken(client, NextUtils.getCookie(request.cookies, 'token'))
+                    WorkspaceAccessLogic.checkWrite(await WorkspaceAccessLogic.loadAccess(client, current), name, relativeFilePath)
+                    try {
+                        await writeFile(filePath, buffer, { flag: 'wx' })
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new FileAlreadyExistsException()
+                        throw error
+                    }
+                })
+            } else {
+                await writeFile(filePath, buffer)
+            }
+            // Broadcast to other open editors (the saving browser filters out its
+            // own events by the instance id it sent).
+            await WorkspaceActivityLogic.publishFile(client, {
+                workspace: name,
+                path: relativeFilePath,
+                action: 'save',
+                isDirectory: false,
+                account: user.userId,
+                via: 'editor',
+                instance: request.headers.get('x-editor-instance') ?? ''
+            })
+            return NextResponse.json({ name: file.name })
         })
-        return NextResponse.json({ name: file.name })
     })
 }

@@ -20,6 +20,21 @@ services:
       - DB_PORT=15432
       - DB_PASS=postgres1234
     shm_size: 1.2gb
+  tsreport_composition_agent:
+    profiles: [composition]
+    build: ./agent
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m,mode=1777
+      - /var/run/layout:rw,nosuid,nodev,size=128m,mode=0700,uid=1000,gid=1000
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 1g
+    volumes:
+      - composition_socket:/run/composition
+    networks: [composition]
   tsreport_editor_node:
     build:
       context: ..
@@ -42,6 +57,7 @@ services:
       tsreport_editor_net:
         ipv4_address: 172.31.0.10
     volumes:
+      - composition_socket:/run/composition:ro
       - ../tests:/var/tests:ro
       - ./nfs:/var/nfs
       - ./build/output:/var/output
@@ -100,7 +116,10 @@ services:
       - ./nginx/conf:/var/config
       - ../logs/nginx:/var/log/nginx
       - ./nfs:/var/nfs
+volumes:
+  composition_socket: {}
 networks:
+  composition: {}
   tsreport_editor_net:
     ipam:
       driver: default

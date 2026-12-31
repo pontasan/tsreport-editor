@@ -16,6 +16,10 @@ export function workspacesDir(): string {
     return process.env.WORKSPACES_ROOT ?? DEFAULT_WORKSPACES_DIR
 }
 
+export function proofsDir(root = workspacesDir()): string {
+    return root + '-proofs'
+}
+
 // Matches the lowercase UUID produced by crypto.randomUUID() and the fixed seed
 // keys. A workspaceKey is used directly as a directory name, so it must never
 // contain path separators or traversal segments.
@@ -30,6 +34,11 @@ export namespace WorkspacePaths {
             throw new ForbiddenException()
         }
         return join(workspacesDir(), workspaceKey)
+    }
+
+    export function proofsForWorkspace(workspaceKey: string): string {
+        if (!WORKSPACE_KEY_PATTERN.test(workspaceKey)) throw new ForbiddenException()
+        return join(proofsDir(), workspaceKey)
     }
 
     // Resolves a relative path inside a workspace to an absolute path, refusing

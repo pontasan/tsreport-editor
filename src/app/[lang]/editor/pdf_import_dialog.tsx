@@ -27,6 +27,7 @@ import styles from './pdf_import_dialog.module.css'
 type Props = {
     visible: boolean,
     onHide: () => void,
+    useAsUnderlay?: (file: File, page: number) => void,
     state: State,
     dispatch: (action: ActionType) => void,
     fontList: FontEntry[],
@@ -36,7 +37,7 @@ type Props = {
     onEmbeddedFontsImported: (sources: PdfEmbeddedFontSource[]) => void
 }
 
-type PdfImportDestination = 'draft' | 'background' | 'bands'
+type PdfImportDestination = 'background' | 'bands'
 
 /** 'pdf' = the report page adopts the exact PDF page size; 'fit' = the current page stays and the content is scaled into its printable area */
 type PdfImportSizeMode = 'pdf' | 'fit'
@@ -57,7 +58,7 @@ export default function PdfImportDialog(props: Props) {
     const [importedPage, setImportedPage] = useState<ImportedPage | null>(null)
     const [fontRows, setFontRows] = useState<PdfImportFontRow[]>([])
     const [step, setStep] = useState<PdfImportStep>('select')
-    const [destination, setDestination] = useState<PdfImportDestination>('draft')
+    const [destination, setDestination] = useState<PdfImportDestination>('background')
     const [sizeMode, setSizeMode] = useState<PdfImportSizeMode>('pdf')
     const [regions, setRegions] = useState<PdfImportRegionState[]>([])
     const [mode, setMode] = useState<PdfImportPreviewMode>('none')
@@ -87,7 +88,7 @@ export default function PdfImportDialog(props: Props) {
             setImportedPage(null)
             setFontRows([])
             setStep('select')
-            setDestination('draft')
+            setDestination('background')
             setSizeMode('pdf')
             setRegions([])
             setMode('none')
@@ -310,7 +311,6 @@ export default function PdfImportDialog(props: Props) {
     }
 
     function buildBandContents(elements: TemplateElement[], layerHeight: number, contentScale: number): PdfImportBandContent[] {
-        if (destination === 'draft') return [{ type: 'draft', height: layerHeight, elements }]
         if (destination === 'background') return [{ type: 'background', height: layerHeight, elements }]
         // Region state lives in raw PDF page coordinates (the preview space);
         // the fit mode scales the regions together with the content
@@ -392,7 +392,7 @@ export default function PdfImportDialog(props: Props) {
                 : 1
             // Center the fitted content: the horizontal leftover splits evenly
             // in every destination; the vertical leftover centers only for the
-            // draft / background layers — the band assignment keeps its top-down
+            // background layer. The band assignment keeps its top-down
             // structure (the page footer is bottom-fixed by the layout engine)
             const offsetX = (printableWidth - importedPage.width * contentScale) / 2
             const offsetY = destination === 'bands' ? 0 : (printableHeight - importedPage.height * contentScale) / 2
@@ -488,11 +488,6 @@ export default function PdfImportDialog(props: Props) {
             <div>
                 <div className={styles.stepHeader}>{ui.importDestination}</div>
                 <div className={styles.destinationOptions}>
-                    <label className={styles.destinationOption}>
-                        <input type="radio" name="pdfImportDestination" checked={destination === 'draft'} onChange={function () { changeDestination('draft') }} />
-                        <span>{ui.importToDraft}</span>
-                        <span className={styles.destinationNote}>{ui.importToDraftNote}</span>
-                    </label>
                     <label className={styles.destinationOption}>
                         <input type="radio" name="pdfImportDestination" checked={destination === 'background'} onChange={function () { changeDestination('background') }} />
                         <span>{ui.importToBackground}</span>
@@ -673,7 +668,6 @@ export default function PdfImportDialog(props: Props) {
     }
 
     function completionMessage(): string {
-        if (destination === 'draft') return ui.importDoneDraft
         if (destination === 'background') return ui.importDoneBackground
         return ui.importDoneBands
     }
@@ -683,6 +677,9 @@ export default function PdfImportDialog(props: Props) {
             return (
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                     <Button label={ui.cancel} severity="secondary" size="small" onClick={onHide} />
+                    {props.useAsUnderlay && <Button label={ui.useAsUnderlay} icon="pi pi-images" outlined size="small"
+                        disabled={importedPage === null || progress !== null}
+                        onClick={() => props.useAsUnderlay!(file!, selectedPage + 1)} />}
                     <Button label={ui.next} icon="pi pi-arrow-right" iconPos="right" size="small" disabled={importedPage === null || progress !== null} onClick={function () { setStep('edit') }} />
                 </div>
             )

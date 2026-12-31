@@ -6,8 +6,7 @@
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
 import { ClientBase } from 'pg'
-import { normalizeTemplate, type BandType, type ReportTemplate as EditorTemplate, type TemplateElement } from '../../../app/[lang]/editor/reducer'
-import { convertEditorTemplateToCore } from '../../../app/[lang]/editor/template_converter'
+import { reportModel, resolveReportTemplate, type ReportDocument } from 'tsreport-core'
 import { convertPdf, fileRevision, type PdfRunner } from './pdf_jobs'
 import { AuthenticationException } from '@/lib/common/exception/authentication_exception'
 import { BusinessException } from '@/lib/common/exception/business_exception'
@@ -614,7 +613,7 @@ export namespace McpLogic {
         }
         const errors = TemplateValidationLogic.validateTemplateExpressions(template)
         try {
-            convertEditorTemplateToCore(normalizeTemplate(template as unknown as EditorTemplate))
+            resolveReportTemplate(template)
         } catch (e) {
             errors.push('テンプレート変換エラー: ' + toErrorText(e))
         }
@@ -1413,7 +1412,7 @@ function collectLayoutItems(nodes: RenderNode[], offsetX: number, offsetY: numbe
 // or the page content area are almost always authoring mistakes.
 function collectTemplateGeometryWarnings(template: Record<string, unknown>): string[] {
     const warnings: string[] = []
-    const normalized = normalizeTemplate(template as unknown as EditorTemplate)
+    const normalized = reportModel.normalizeTemplate(template as unknown as ReportDocument)
     const page = normalized.pageSettings
     const contentWidth = page.columnCount > 1 ? page.columnWidth : page.width - page.marginLeft - page.marginRight
     for (let bi = 0; bi < normalized.bands.length; bi++) {

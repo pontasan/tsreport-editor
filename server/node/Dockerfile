@@ -17,6 +17,7 @@ RUN dnf update -y && \
 # Create the node group and user.
 RUN groupadd --gid 1000 node \
     && useradd --uid 1000 --gid node --shell /bin/bash --create-home node
+RUN install -d -o node -g node -m 700 /run/composition
 RUN mkdir -p /var/node \
     && chown -R node:node /var/node \
     && ln -s /var/node /var/src

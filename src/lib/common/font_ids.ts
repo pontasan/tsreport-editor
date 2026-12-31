@@ -1,7 +1,8 @@
+import { reportModel } from 'tsreport-core'
+
 export const BUILTIN_FONT_ID_PREFIX = 'builtin:'
 
-export const DEFAULT_FONT_ID = BUILTIN_FONT_ID_PREFIX + 'NotoSansJP'
-export const MATH_FONT_ID = BUILTIN_FONT_ID_PREFIX + 'STIXTwoMath'
+export const { DEFAULT_FONT_ID, MATH_FONT_ID } = reportModel
 
 export const LEGACY_DEFAULT_FONT_ID = 'NotoSansJP'
 export const LEGACY_MATH_FONT_ID = 'STIXTwoMath'

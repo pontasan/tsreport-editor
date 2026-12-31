@@ -13,6 +13,7 @@ import type { UiMessages } from '@/lib/common/i18n/ui_messages'
 import { getLocalizedBandDisplayLabel, getLocalizedElementKindLabel } from './localized_editor_labels'
 
 type Props = {
+    editingPattern?: boolean,
     state: State,
     dispatch: React.Dispatch<ActionType>,
     messages: UiMessages
@@ -486,81 +487,91 @@ export default function LayerPanel(props: Props) {
         )
     }
 
+    function renderBand(band: State['template']['bands'][number]) {
+        const isBandSelected = selectedBandId === band.id && selectedElementIds.length === 0
+        const bandColor = getBandColor(band.type)
+        const isBandDropTarget = dropTarget !== null && dropTarget.elementId === `band:${band.id}`
+
+        return (
+            <div key={band.id} className={styles.bandNode}>
+                {}
+                <div
+                    className={`${styles.bandItem} ${isBandSelected ? styles.selected : ''} ${isBandDropTarget ? styles.dropTarget : ''}`}
+                    style={!band.enabled ? { opacity: 0.4 } : undefined}
+                    onClick={() => Action.selectBand(dispatch, band.id)}
+                    onDragOver={(e) => {
+                        if (dragElementId === null) return
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = 'move'
+                        setDropTarget({ elementId: `band:${band.id}`, position: 'inside' })
+                    }}
+                    onDragLeave={() => {
+                        if (dropTarget !== null && dropTarget.elementId === `band:${band.id}`) setDropTarget(null)
+                    }}
+                    onDrop={(e) => {
+                        e.preventDefault()
+                        setDropTarget(null)
+                        if (dragElementId === null || dragBandId === null) return
+
+                            // Bandmove.
+                        if (dragBandId !== band.id) {
+
+                            const sourceBand = template.bands.find(function (b) { return b.id === dragBandId })
+                            if (sourceBand === undefined) return
+                            const dragElement = findElementInTree(sourceBand.elements, dragElementId)
+                            if (dragElement === undefined) return
+                            const absPos = getElementAbsolutePosition(sourceBand.elements, dragElementId)
+                            if (absPos === undefined) return
+                            Action.moveElementToBand(dispatch, dragElementId, dragBandId, band.id, absPos.x, absPos.y)
+                        } else {
+                            // Band (coordinate convert)
+
+                            const dragElement = findElementInTree(band.elements, dragElementId)
+                            if (dragElement === undefined) return
+                            const absPos = getElementAbsolutePosition(band.elements, dragElementId)
+                            if (absPos === undefined) return
+                            Action.reparentElement(dispatch, dragElementId, dragBandId, '', absPos.x, absPos.y)
+                        }
+                        setDragElementId(null)
+                        setDragBandId(null)
+                    }}
+                >
+                    <div
+                        className={styles.bandColorDot}
+                        style={{ backgroundColor: bandColor }}
+                    />
+                    <span className={styles.bandName}>
+                        {props.editingPattern && band.type === 'detail' ? ui.itemContent : getLocalizedBandDisplayLabel(band, props.messages)}
+                    </span>
+                    <span className={styles.bandHeight}>
+                        {UnitUtils.ptToDisplayRounded(band.height, state.displayUnit)}{UnitUtils.getUnitLabel(state.displayUnit)}
+                    </span>
+                </div>
+
+                {}
+                {band.elements.length > 0 && (
+                    <div className={styles.elementList}>
+                        {band.elements.map(element => renderElementNode(element, band.id, 0))}
+                    </div>
+                )}
+            </div>
+        )
+    }
+
+    const visible = [], unused = []
+    for (const band of layerBands) {
+        if (props.editingPattern && !band.enabled && !band.elements.length && band.id !== selectedBandId) unused.push(band)
+        else visible.push(band)
+    }
     return (
         <div className={styles.panel}>
             <div className={styles.panelHeader}>{ui.layerPanel}</div>
-
             <div className={styles.tree} ref={treeRef}>
-                {layerBands.map(band => {
-                    const isBandSelected = selectedBandId === band.id && selectedElementIds.length === 0
-                    const bandColor = getBandColor(band.type)
-                    const isBandDropTarget = dropTarget !== null && dropTarget.elementId === `band:${band.id}`
-
-                    return (
-                        <div key={band.id} className={styles.bandNode}>
-                            {}
-                            <div
-                                className={`${styles.bandItem} ${isBandSelected ? styles.selected : ''} ${isBandDropTarget ? styles.dropTarget : ''}`}
-                                style={!band.enabled ? { opacity: 0.4 } : undefined}
-                                onClick={() => Action.selectBand(dispatch, band.id)}
-                                onDragOver={(e) => {
-                                    if (dragElementId === null) return
-                                    e.preventDefault()
-                                    e.dataTransfer.dropEffect = 'move'
-                                    setDropTarget({ elementId: `band:${band.id}`, position: 'inside' })
-                                }}
-                                onDragLeave={() => {
-                                    if (dropTarget !== null && dropTarget.elementId === `band:${band.id}`) setDropTarget(null)
-                                }}
-                                onDrop={(e) => {
-                                    e.preventDefault()
-                                    setDropTarget(null)
-                                    if (dragElementId === null || dragBandId === null) return
-
-                                        // Bandmove.
-                                    if (dragBandId !== band.id) {
-                                        
-                                        const sourceBand = template.bands.find(function (b) { return b.id === dragBandId })
-                                        if (sourceBand === undefined) return
-                                        const dragElement = findElementInTree(sourceBand.elements, dragElementId)
-                                        if (dragElement === undefined) return
-                                        const absPos = getElementAbsolutePosition(sourceBand.elements, dragElementId)
-                                        if (absPos === undefined) return
-                                        Action.moveElementToBand(dispatch, dragElementId, dragBandId, band.id, absPos.x, absPos.y)
-                                    } else {
-                                        // Band (coordinate convert)
-                                        
-                                        const dragElement = findElementInTree(band.elements, dragElementId)
-                                        if (dragElement === undefined) return
-                                        const absPos = getElementAbsolutePosition(band.elements, dragElementId)
-                                        if (absPos === undefined) return
-                                        Action.reparentElement(dispatch, dragElementId, dragBandId, '', absPos.x, absPos.y)
-                                    }
-                                    setDragElementId(null)
-                                    setDragBandId(null)
-                                }}
-                            >
-                                <div
-                                    className={styles.bandColorDot}
-                                    style={{ backgroundColor: bandColor }}
-                                />
-                                <span className={styles.bandName}>
-                                    {getLocalizedBandDisplayLabel(band, props.messages)}
-                                </span>
-                                <span className={styles.bandHeight}>
-                                    {UnitUtils.ptToDisplayRounded(band.height, state.displayUnit)}{UnitUtils.getUnitLabel(state.displayUnit)}
-                                </span>
-                            </div>
-
-                            {}
-                            {band.elements.length > 0 && (
-                                <div className={styles.elementList}>
-                                    {band.elements.map(element => renderElementNode(element, band.id, 0))}
-                                </div>
-                            )}
-                        </div>
-                    )
-                })}
+                {visible.map(renderBand)}
+                {unused.length > 0 && <details>
+                    <summary style={{ cursor: 'pointer', padding: '.375rem', color: '#495057' }}>{ui.unusedAreas}</summary>
+                    {unused.map(renderBand)}
+                </details>}
             </div>
         </div>
     )

@@ -1,4 +1,41 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
+import type { Menu } from 'primereact/menu'
+
+// Dismiss before the outside command disables the trigger or replaces the panel.
+export function usePopupMenu() {
+    const ref = useRef<Menu>(null)
+    const [opened, setOpened] = useState<SyntheticEvent>()
+    useEffect(() => {
+        if (!opened) return
+        function outside(event: Event) {
+            const menu = ref.current!
+            const target = event.target as Node
+            const trigger = menu.getTarget()
+            if (trigger instanceof Node && trigger.contains(target)) return
+            if (!menu.getElement()?.contains(target)) menu.hide(opened!)
+        }
+        function escape(event: KeyboardEvent) {
+            if (event.key !== 'Escape' || event.isComposing) return
+            event.preventDefault()
+            event.stopPropagation()
+            const trigger = ref.current!.getTarget()
+            ref.current!.hide(opened!)
+            if (trigger instanceof HTMLElement) trigger.focus()
+        }
+        document.addEventListener('pointerdown', outside, true)
+        document.addEventListener('focusin', outside, true)
+        document.addEventListener('keydown', escape, true)
+        return () => {
+            document.removeEventListener('pointerdown', outside, true)
+            document.removeEventListener('focusin', outside, true)
+            document.removeEventListener('keydown', escape, true)
+        }
+    }, [opened])
+    return {
+        trigger: { 'aria-haspopup': 'menu' as const, 'aria-expanded': !!opened, onClick: (event: SyntheticEvent) => ref.current!.toggle(event) },
+        menu: { ref, popup: true, onShow: setOpened, onHide: () => setOpened(undefined) },
+    }
+}
 
 // PrimeReact Dropdown relies on a document-level mousedown listener to close its
 // overlay on an outside click. The editor canvas stops propagation (and calls

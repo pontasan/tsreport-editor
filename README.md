@@ -13,19 +13,15 @@ It's not just a screen for designing reports. A single server provides `.report`
 - **MCP server** — lets AI read, edit, and validate templates, check layout, render PNG/PDF, import original PDFs, and diff-compare results.
 - **Operations and audit trail** — API print jobs are queued, and PDF output from the Editor, API, and MCP is recorded in per-account print history.
 
-## AI report design with MCP
+## Key design features
 
-These videos show AI designing a report through MCP and opening the completed preview. The English demo also demonstrates multilingual report support.
-
-| English demo — multilingual report support | Japanese demo |
-| --- | --- |
-| [![English MCP AI report design demo](https://img.youtube.com/vi/CHsNew6yQr4/hqdefault.jpg)](https://youtu.be/CHsNew6yQr4) | [![Japanese MCP AI report design demo](https://img.youtube.com/vi/0I3ljxLUbys/hqdefault.jpg)](https://youtu.be/0I3ljxLUbys) |
-
-### Font management
-
-The font manager supports downloading Google Fonts and uploading your own font files.
-
-[![Font management: download Google Fonts and upload font files](https://img.youtube.com/vi/fAUjfFqaVtY/hqdefault.jpg)](https://youtube.com/shorts/fAUjfFqaVtY)
+- Bands such as Title, Page Header, Column Header, Detail, Group Header/Footer, Summary, Page Footer, Last Page Footer, Background, and No Data
+- Fixed text, expression fields, lines, rectangles, ellipses, vector paths, images, SVGs, frames, tables, subreports, barcodes, formulas, and page breaks
+- Drawing attributes including RGB, CMYK, spot colors, gradients, transparency, clipping, and soft masks
+- Visual and JSON editing of `.report` files, multiple tabs, undo/redo, layers, zoom, and print preview
+- Verification of fields, parameters, expressions, and repeating detail rows using JSON test data
+- High-fidelity import of PDF pages. Converts text, vectors, images, and embedded fonts into editable report elements or retained drawings
+- Published tags for templates, separating content being edited from the pinned version used by external APIs
 
 ## System overview
 
@@ -52,16 +48,6 @@ flowchart LR
 ```
 
 `tsreport-core` is a pure TypeScript report engine with zero runtime dependencies. `tsreport-editor` builds Next.js, PostgreSQL, authentication, file management, queuing, and an admin screen on top of it. Because the Editor side uses Argon2id for password hashing and `sharp` for MCP PNG generation, the Editor server as a whole is not positioned as having "zero native dependencies."
-
-## Key design features
-
-- Bands such as Title, Page Header, Column Header, Detail, Group Header/Footer, Summary, Page Footer, Last Page Footer, Background, and No Data
-- Fixed text, expression fields, lines, rectangles, ellipses, vector paths, images, SVGs, frames, tables, subreports, barcodes, formulas, and page breaks
-- Drawing attributes including RGB, CMYK, spot colors, gradients, transparency, clipping, and soft masks
-- Visual and JSON editing of `.report` files, multiple tabs, undo/redo, layers, zoom, and print preview
-- Verification of fields, parameters, expressions, and repeating detail rows using JSON test data
-- High-fidelity import of PDF pages. Converts text, vectors, images, and embedded fonts into editable report elements or retained drawings
-- Published tags for templates, separating content being edited from the pinned version used by external APIs
 
 ## Quick start
 
@@ -92,6 +78,24 @@ docker compose logs -f tsreport_editor_node
 Run `docker compose watch --no-up` in another terminal when detached containers also need source synchronization.
 
 The development `server/compose.yaml` pins the Compose project name to `tsreport-editor-dev`, keeping containers and networks isolated from other products on the same host and from the production `tsreport-editor` project.
+
+#### Page layout and PDF analysis
+
+For automatic PDF analysis, enable the optional agent service from the same server directory.
+
+```sh
+docker compose --profile composition up -d --build
+```
+
+The editor starts a separate Codex App Server session for each inference request through the agent's Unix socket. The inference service receives a page image, extracted text and mark coordinates, and related layout proposals. After pagination and image verification, a separate pass maps fields to visible source IDs in each detail cell. The editor sends at most 64 cells per request and retains accepted batches while resuming. Processing incurs API charges. Use only documents approved for external processing. An administrator registers the API key in Page layout → Import PDF → Import with AI analysis. The server reads it from SystemProperty. Editor data archives exclude this key. After a restore, register the key on the destination server. Keep credentials out of source control and Compose files.
+
+- Start from a blank sheet, a row-first or column-first grid, a list, or a sequence of linked reports. A blank sheet can be edited and printed without JSON. Grid and list sections paginate after all continuation areas have been filled.
+- Import PDF opens with **Import as underlay** selected. Choose a page range to create one editable sheet per PDF page at its original size. Underlays are processed locally, saved with the layout and excluded from printed output. This operation requires no AI key.
+- Choose **Import with AI analysis** for editable extraction. After an interruption, choose Resume analysis in the same tab. The original file, proposals and verified sheets remain in memory. Unanswered requests can incur another charge. Reloading or closing the tab discards unfinished work.
+- Create JSON or select an existing workspace file containing an array of objects or an object with a `rows` array. Double-click a cell and use the report tools to edit the shared design. Changes apply to every placement of the pattern, including later pages.
+- The editor shows the pattern on one sheet. Use **Review and adjust pages** to inspect the actual page count and the preview to check the publication. Open **Review** to draw on the sheet or pin a comment. The first save records the page set and the issue together. Reviews are private by default. Choose a shared folder to work with other reviewers. Placement samples and data previews keep separate histories.
+- Drag a numbered mark to move it with its ink. The eraser clears only the ink it passes over. You can draw over the cleared area, edit your own note in place and move a pin without posting a reply. Undo and redo apply to one gesture at a time. Select an issue to reply, compare the original with a revision, request review or verify a fix. **Back to layout** returns to the design. If you started in **Review and adjust pages**, choose **Back to page layout** to return to that view.
+- Save the `.layout` file to retain the designs, data, underlays and compressed page resources. Linked reports require access to their source files, subreports and data. Use a frozen edition to retain the resolved resources.
 
 To stop:
 
@@ -148,6 +152,76 @@ Local account passwords are hashed with Argon2id before being stored in the DB. 
 7. If using it from an external system, create a published tag and configure an API client and access permissions.
 
 A normal save updates the edited file in the workspace. A published tag pins the template JSON as of that point in time, so a subsequent normal save does not change the API print result of an existing tag. To publish changes externally, create a new tag or explicitly update the target tag.
+
+## AI report design with MCP
+
+These videos show AI designing a report through MCP and opening the completed preview. The English demo also demonstrates multilingual report support.
+
+| English demo — multilingual report support | Japanese demo |
+| --- | --- |
+| [![English MCP AI report design demo](https://img.youtube.com/vi/CHsNew6yQr4/hqdefault.jpg)](https://youtu.be/CHsNew6yQr4) | [![Japanese MCP AI report design demo](https://img.youtube.com/vi/0I3ljxLUbys/hqdefault.jpg)](https://youtu.be/0I3ljxLUbys) |
+
+## Automatic page layout
+
+Use **Page layout** to combine reports you designed in the editor or repeat a single design for each row of a JSON list.
+
+Osteria Selvara is a fictional restaurant with eight dishes on its spring menu. These five demos show how to arrange dishes, update a price, combine reports, control page breaks and insert a chef’s note between rows. The photos and prices are sample data. No AI key is required.
+
+Choose **New layout** in an empty workspace or **Create or open a layout** in the report editor. Drag a pattern border to move it, drag its handles to resize it and double-click a cell to edit its report. Use **Add pattern** before or after binding JSON. Reuse a pattern to share edits across placements, or duplicate it for an independent grid.
+
+If you already have a JSON file, open it in the workspace. With no layout tab open, save a nonempty list of objects or an object with a `rows` list, then choose **Create layout from this JSON**. **Across**, **Down** and **List** show the linked file before you create the layout. To update a linked price, select the dish, choose **Edit this row** under **Data fields**, edit the JSON and save. **Back to layout** shows the updated price.
+
+**Preview** shows a placement sample before data is bound. With data, use **Review and adjust pages** to check page breaks, **Preview** to inspect the complete layout and **Review** to annotate it.
+
+### Arrange a photo menu across or down
+
+The demo starts with eight dishes in a three-column grid. Choose **Edit layout pattern** in the left panel, change **Order** from **Across** to **Down**, then choose **Apply**.
+
+**Across** fills each row from left to right. **Down** fills each column from top to bottom. Watch the risotto **02** move from the right of the burrata **01** to just below it, together with its description and price.
+
+![A six-dish grid changes from row order to column order. The two desserts fill the first column on page two.](./docs/demos/grid.gif)
+
+### Update a price in a list
+
+The demo starts with a **List** layout set to five rows per page and data embedded in the layout. Select the tagliatelle in row **03**, change **price** from `$28` to `$26` under **Data fields**, then click outside the field. Choose **Review and adjust pages** to check the updated menu. The other prices stay the same, and the last three dishes appear on page two.
+
+![Editing the tagliatelle price in the selected row updates the printed menu. Dishes 06 to 08 start on the next page.](./docs/demos/list.gif)
+
+### Combine a cover and a tasting menu
+
+Design the cover and the tasting menu in the report editor and save each as a `.report` file. From the report editor, choose **Create or open a layout** → **New layout**. Enter a name and select **Reports**. Choose the cover first, then the tasting menu, and click **Create**. The pages stay linked to the two reports. The tasting menu numbers its three courses separately from the eight-dish menu.
+
+![The cover opens in the report editor. Selecting Cover.report and Tasting menu.report creates one publication with a cover followed by three courses.](./docs/demos/reports.gif)
+
+### Place three dishes above two centered dishes
+
+Use one list for both rows. Dishes **01–03** fill the top row, **04–05** sit together in the center below it, and the ravioli **06** starts a new page.
+
+1. Start with three columns and two rows. In the left panel, open **Edit layout pattern** and choose **Add next area** to split the sheet into an upper area **A** and a lower area **B**.
+2. The editor selects **B** automatically. Check that **Data flow** shows **Continue** and **Source area** shows **A**. B starts with the first dish that did not fit in A.
+3. Set **Columns** to `2` for B. On the 180.62 mm sheet in the demo, set **Width** to `112.89` mm and **X** to `33.87` mm to center the pair.
+4. Choose **Apply** and inspect **Review and adjust pages**. The page breaks only after both rows have filled.
+
+![The first three dishes fill the upper row, followed by two centered dishes from the same list. Ravioli and two desserts appear on page two.](./docs/demos/flow.gif)
+
+### Switch from three columns to two around a chef’s note
+
+Three large photos open the menu. A full-width note from the chef separates them from two wider cards with the photos beside the descriptions. Both rows draw from one list of dishes. The notes come from a second list, so each page can carry a different message.
+
+![Dishes 01–03 appear above the chef’s note. Linking the upper row to the lower row places 04 and 05 below the note. Page two shows 06–08 and a dessert pairing.](./docs/demos/feature.gif)
+
+1. Download [the starter layout](./docs/demos/feature-start.layout) and open it with **Create or open a layout** → **Open layout**. The three areas, photos and both lists are included. Switch from **Edit** to **Review and adjust pages**. The GIF starts here. The bottom row is empty. **10 shown** counts eight dishes and two notes across three pages.
+2. In the left panel, click **Edit layout pattern**. Both **B** and **C** start with **Separate data**. The starter file links the two chef’s notes to **B** and leaves **C** empty. Select the top row **A**, click the arrow in its lower-right corner, then click **C** below the strip.
+3. Check that **C** shows **Continue** with **A** as its **Source area**. Choose **Apply**. In **Review and adjust pages**, the branzino **04** and filetto **05** now fit below the note. The whole menu fits on two pages.
+
+### Filter dishes and give featured dishes a full row
+
+For a menu with numeric `price`, `stock` and `featured` fields, open **Rules**.
+
+1. In **Values supplied at print time**, add a number named `min_price` and enter `800`.
+2. In **Filter, sort and group**, add a filter with `field.stock > 0 && field.price >= param.min_price`. The **?** beside the expression shows examples using your fields and values.
+3. In **Item width, page breaks and reports**, add a rule with `field.featured === 1` and choose **Full width (all columns)**. A fixed span of two columns stays at two when the grid grows to three. Check the matching items and choose **Apply**.
+4. Open **Preview** and change **Print values**. If the threshold excludes every dish, lower it in the same view. The first page appears when dishes match again.
 
 ## Versioning report templates with published tags
 
@@ -210,6 +284,12 @@ Adding only an API access permission is not usable unless the owning user themse
 ## Adding and managing fonts
 
 "Font Management" in the hamburger menu is available to all users. Fonts are stored per account under `/var/nfs/fonts/{accountId}/` and are not visible to other accounts.
+
+### Font management
+
+The font manager supports downloading Google Fonts and uploading your own font files.
+
+[![Font management: download Google Fonts and upload font files](https://img.youtube.com/vi/fAUjfFqaVtY/hqdefault.jpg)](https://youtube.com/shorts/fAUjfFqaVtY)
 
 ### Uploading
 

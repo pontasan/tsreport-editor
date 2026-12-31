@@ -1,3 +1,11 @@
+export type DocumentExtension = '.report' | '.json' | '.layout'
+
+export function documentStem(name: string, extension: DocumentExtension): string {
+    let stem = name.trim()
+    while (stem.slice(-extension.length).toLowerCase() === extension) stem = stem.slice(0, -extension.length).trimEnd()
+    return stem
+}
+
 export function dirnamePosix(path: string): string {
     const normalized = path.replace(/\\/g, '/')
     const idx = normalized.lastIndexOf('/')

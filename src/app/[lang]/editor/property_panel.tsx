@@ -1,12 +1,13 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
-import { validateExpressionSource, type ParagraphDef } from 'tsreport-core'
+import { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import { parseExpressionSource, validateExpressionSource, type ParagraphDef } from 'tsreport-core'
 import { CmnInputText } from '@/lib/client/components/input/cmn-input-text'
 import { NumberUtils } from '@/lib/common/utils/number_utils'
 import { DisplayUnit, UnitUtils } from '@/lib/common/utils/unit_utils'
 import { Action, type JsonFileInfo } from './action'
-import { FontEntry } from './font_loader'
+import type { FontEntry, FontResource } from './font_loader'
+import { designTextDoesNotFit } from './element_renderer'
 import SelectDropdown from './select_dropdown'
 import { ColorInput } from './color_input'
 import { convertColorToMode, displayHexOf } from './color_input_util'
@@ -15,10 +16,7 @@ import type { EditorCurrentFile } from './resource_resolver'
 import {
     ActionType,
     Band,
-    Border,
     BorderSide,
-    createDefaultTableCellStyle,
-    createDefaultTableRow,
     CrosstabMeasure,
     ElementStyle,
     findParentElement,
@@ -31,18 +29,12 @@ import {
     TabStopDef,
     TableCell,
     TableCellStyle,
-    TableColumn,
-    TableRow,
-    TableSelection,
     TemplateElement,
     VAlign
 } from './reducer'
 import {
     buildTablePlacements,
-    computeTableColumnPositions,
-    computeTableRowOffsets,
     findTablePlacement,
-    getTableColumnCount,
     getTableColumns,
     getTableSectionRows,
     setTableColumns,
@@ -56,7 +48,7 @@ import {
     type TableBorderSideKey,
 } from './table_editor_model'
 import type { OpenReportTemplate } from './subreport_support'
-import { FieldHelpTooltip } from './property_panel_help'
+import { ResultFormatLabel, FieldHelpTooltip, SizeLabel, NumberFormatExamples, NumberFormatHelpButton } from './property_panel_help'
 import { useUiMessages } from '@/lib/client/i18n/use_ui_messages'
 import { localizeUiNode } from '@/lib/client/i18n/localize_ui_node'
 import { getLocalizedBandDisplayLabel, getLocalizedElementKindLabel } from './localized_editor_labels'
@@ -66,8 +58,11 @@ type PathGradientStop = TemplateElement['pathGradient']['stops'][number]
 
 type Props = {
     state: State,
+    patternFrame?: { width: number; height: number },
+    templateDisplayName?: string,
     dispatch: React.Dispatch<ActionType>,
     fontList: FontEntry[],
+    fontRegistry: Map<string, FontResource>,
     jsonFiles: JsonFileInfo[],
     currentFile: EditorCurrentFile | null,
     openReportTemplates: OpenReportTemplate[],
@@ -143,6 +138,17 @@ function getExpressionError(value: string): ReturnType<typeof validateExpression
     return validateExpressionSource(value)
 }
 
+function NumericInput({ value, precision, change }: { value: number | undefined; precision?: number; change(value: number): void }) {
+    const displayed = NumberUtils.formatNumber(value, precision)
+    function commit(text: string) {
+        if (text === displayed) return
+        const size = NumberUtils.parseNumber(text)
+        if (size !== undefined && size !== value) change(size)
+    }
+    return <CmnInputText className={styles.input} value={displayed}
+        disableAutoFocus onCommit={e => commit(e.value)} onNativeBlur={e => commit(e.target.value)} />
+}
+
 function renderExpressionInput(props: {
     helpKey: string,
     label: string,
@@ -158,7 +164,10 @@ function renderExpressionInput(props: {
 
     return (
         <div className={styles.field} data-help={props.helpKey}>
-            <label className={styles.label}>{props.label}</label>
+            <div className={styles.expressionHeader}>
+                <label className={styles.label}>{props.label}</label>
+                {props.helpKey === 'text.expression' && <NumberFormatHelpButton />}
+            </div>
             <input
                 className={inputClassName}
                 type="text"
@@ -280,7 +289,13 @@ function SubreportTemplateExpressionField(props: {
 // =====================================
 // Page settings panel (when nothing is selected)
 // =====================================
-function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, jsonFiles: JsonFileInfo[]) {
+function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, jsonFiles: JsonFileInfo[], ui: UiMessages,
+    templateDisplayName?: string, patternFrame?: Props['patternFrame']) {
+    const editingPattern = !!patternFrame
+    const Section = editingPattern ? 'details' : 'div'
+    const Heading = editingPattern ? 'summary' : 'div'
+    const Columns = editingPattern ? 'details' : Fragment
+    const headingStyle = editingPattern ? { cursor: 'pointer' } : undefined
     const ps = state.template.pageSettings
     const tmpl = state.template
     const summaryBand = tmpl.bands.find(function (band) { return band.type === 'summary' })
@@ -314,7 +329,42 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
         })
     }
 
-    return (
+    const margins = <>
+        <div className={styles.subHeader}>余白</div>
+        <div className={styles.row}>
+            <div className={styles.field} data-help="page.marginTop">
+                <label className={styles.label}>上 ({unitLabel})</label>
+                <CmnInputText className={styles.input}
+                    value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginTop, unit), 3)}
+                    onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginTop: UnitUtils.displayToPt(v, unit) }) }}
+                />
+            </div>
+            <div className={styles.field} data-help="page.marginBottom">
+                <label className={styles.label}>下 ({unitLabel})</label>
+                <CmnInputText className={styles.input}
+                    value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginBottom, unit), 3)}
+                    onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginBottom: UnitUtils.displayToPt(v, unit) }) }}
+                />
+            </div>
+        </div>
+        <div className={styles.row}>
+            <div className={styles.field} data-help="page.marginLeft">
+                <label className={styles.label}>左 ({unitLabel})</label>
+                <CmnInputText className={styles.input}
+                    value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginLeft, unit), 3)}
+                    onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginLeft: UnitUtils.displayToPt(v, unit) }) }}
+                />
+            </div>
+            <div className={styles.field} data-help="page.marginRight">
+                <label className={styles.label}>右 ({unitLabel})</label>
+                <CmnInputText className={styles.input}
+                    value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginRight, unit), 3)}
+                    onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginRight: UnitUtils.displayToPt(v, unit) }) }}
+                />
+            </div>
+        </div>
+    </>
+    const settings = (
         <>
             <div className={styles.section}>
                 <div className={styles.sectionHeader}>ページ設定</div>
@@ -323,7 +373,7 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
                     <input
                         className={styles.input}
                         type="text"
-                        value={tmpl.name}
+                        value={templateDisplayName ?? tmpl.name}
                         onFocus={() => Action.beginTextInput(dispatch)}
                         onChange={(e) => Action.updateReportSettings(dispatch, { name: e.target.value })}
                         onBlur={() => Action.endTextInput(dispatch)}
@@ -375,79 +425,48 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
                     </SelectDropdown>
                 </div>
 
-                <div className={styles.subHeader}>余白</div>
-                <div className={styles.row}>
-                    <div className={styles.field} data-help="page.marginTop">
-                        <label className={styles.label}>上 ({unitLabel})</label>
+                {!editingPattern && margins}
+                <Columns>
+                    <Heading style={headingStyle} className={styles.subHeader}>段組み</Heading>
+                    <div className={styles.row}>
+                        <div className={styles.field} data-help="page.columnCount">
+                            <label className={styles.label}>列数</label>
+                            <CmnInputText className={styles.input}
+                                value={NumberUtils.formatNumber(ps.columnCount)}
+                                onBlur={(e) => Action.updatePageSettings(dispatch, { columnCount: NumberUtils.parseNumber(e.target.value) })}
+                            />
+                        </div>
+                        <div className={styles.field} data-help="page.columnWidth">
+                            <label className={styles.label}>列幅 ({unitLabel})</label>
+                            <CmnInputText className={styles.input}
+                                value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.columnWidth, unit), 3)}
+                                onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { columnWidth: UnitUtils.displayToPt(v, unit) }) }}
+                            />
+                        </div>
+                    </div>
+                    <div className={styles.field} data-help="page.columnSpacing">
+                        <label className={styles.label}>列間隔 ({unitLabel})</label>
                         <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginTop, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginTop: UnitUtils.displayToPt(v, unit) }) }}
+                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.columnSpacing, unit), 3)}
+                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { columnSpacing: UnitUtils.displayToPt(v, unit) }) }}
                         />
                     </div>
-                    <div className={styles.field} data-help="page.marginBottom">
-                        <label className={styles.label}>下 ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginBottom, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginBottom: UnitUtils.displayToPt(v, unit) }) }}
-                        />
+                    <div className={styles.field} data-help="page.columnPrintOrder">
+                        <label className={styles.label}>印刷順序</label>
+                        <SelectDropdown
+                            className={styles.select}
+                            value={ps.columnPrintOrder}
+                            onChange={(e) => Action.updatePageSettings(dispatch, { columnPrintOrder: e.target.value as 'vertical' | 'horizontal' })}
+                        >
+                            <option value="vertical">縦方向 (Vertical)</option>
+                            <option value="horizontal">横方向 (Horizontal)</option>
+                        </SelectDropdown>
                     </div>
-                </div>
-                <div className={styles.row}>
-                    <div className={styles.field} data-help="page.marginLeft">
-                        <label className={styles.label}>左 ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginLeft, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginLeft: UnitUtils.displayToPt(v, unit) }) }}
-                        />
-                    </div>
-                    <div className={styles.field} data-help="page.marginRight">
-                        <label className={styles.label}>右 ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.marginRight, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { marginRight: UnitUtils.displayToPt(v, unit) }) }}
-                        />
-                    </div>
-                </div>
-
-                <div className={styles.subHeader}>段組み</div>
-                <div className={styles.row}>
-                    <div className={styles.field} data-help="page.columnCount">
-                        <label className={styles.label}>列数</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(ps.columnCount)}
-                            onBlur={(e) => Action.updatePageSettings(dispatch, { columnCount: NumberUtils.parseNumber(e.target.value) })}
-                        />
-                    </div>
-                    <div className={styles.field} data-help="page.columnWidth">
-                        <label className={styles.label}>列幅 ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.columnWidth, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { columnWidth: UnitUtils.displayToPt(v, unit) }) }}
-                        />
-                    </div>
-                </div>
-                <div className={styles.field} data-help="page.columnSpacing">
-                    <label className={styles.label}>列間隔 ({unitLabel})</label>
-                    <CmnInputText className={styles.input}
-                        value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(ps.columnSpacing, unit), 3)}
-                        onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) Action.updatePageSettings(dispatch, { columnSpacing: UnitUtils.displayToPt(v, unit) }) }}
-                    />
-                </div>
-                <div className={styles.field} data-help="page.columnPrintOrder">
-                    <label className={styles.label}>印刷順序</label>
-                    <SelectDropdown
-                        className={styles.select}
-                        value={ps.columnPrintOrder}
-                        onChange={(e) => Action.updatePageSettings(dispatch, { columnPrintOrder: e.target.value as 'vertical' | 'horizontal' })}
-                    >
-                        <option value="vertical">縦方向 (Vertical)</option>
-                        <option value="horizontal">横方向 (Horizontal)</option>
-                    </SelectDropdown>
-                </div>
+                </Columns>
             </div>
 
-            <div className={styles.section}>
-                <div className={styles.sectionHeader}>レポート設定</div>
+            <Section className={styles.section}>
+                <Heading style={headingStyle} className={styles.sectionHeader}>レポート設定</Heading>
                 <div className={styles.field} data-help="report.layoutMode">
                     <label className={styles.label}>レイアウトモード</label>
                     <SelectDropdown
@@ -493,10 +512,10 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
                         onChange={(e) => Action.updateReportSettings(dispatch, { summaryWithPageHeaderAndFooter: e.target.checked })} />
                     サマリーページにヘッダー/フッター表示
                 </label>
-            </div>
+            </Section>
 
-            <div className={styles.section}>
-                <div className={styles.sectionHeader}>グループ (コントロールブレーク)</div>
+            <Section className={styles.section}>
+                <Heading style={headingStyle} className={styles.sectionHeader}>グループ (コントロールブレーク)</Heading>
                 {tmpl.groups.map(function (g) {
                     return (
                         <div key={g.name} className={styles.field}>
@@ -535,9 +554,9 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
                 >
                     ＋ グループを追加
                 </button>
-            </div>
+            </Section>
 
-            <div className={styles.section}>
+            {!editingPattern && <div className={styles.section}>
                 <div className={styles.sectionHeader}>テストデータ</div>
                 <div className={styles.field} data-help="report.testDataPath">
                     <label className={styles.label}>データファイル</label>
@@ -547,15 +566,32 @@ function renderPageSettings(state: State, dispatch: React.Dispatch<ActionType>, 
                         {jsonFiles.map(f => <option key={f.path} value={f.path}>{f.path}</option>)}
                     </SelectDropdown>
                 </div>
-            </div>
+            </div>}
         </>
     )
+    if (!patternFrame) return settings
+    return <>
+        <div className={styles.section}>
+            <div className={styles.sectionHeader}>{ui.itemFrame}</div>
+            <div className={styles.field}>
+                <span className={styles.label}>{ui.itemFrameSize}</span>
+                <span style={{ fontSize: '.75rem', fontVariantNumeric: 'tabular-nums' }}>
+                    {UnitUtils.ptToDisplayRounded(patternFrame.width, unit)} × {UnitUtils.ptToDisplayRounded(patternFrame.height, unit)} {unitLabel}
+                </span>
+            </div>
+            {margins}
+        </div>
+        <details>
+            <summary className={styles.sectionHeader} style={headingStyle}>{ui.reportDetails}</summary>
+            {settings}
+        </details>
+    </>
 }
 
 // =====================================
 // Band property panel
 // =====================================
-function renderBandProperties(bandId: string, state: State, dispatch: React.Dispatch<ActionType>, ui: UiMessages) {
+function renderBandProperties(bandId: string, state: State, dispatch: React.Dispatch<ActionType>, ui: UiMessages, editingPattern: boolean) {
     const band = state.template.bands.find(b => b.id === bandId)
     if (band === undefined) return null
 
@@ -564,7 +600,9 @@ function renderBandProperties(bandId: string, state: State, dispatch: React.Disp
 
     return (
         <div className={styles.section}>
-            <div className={styles.sectionHeader}>バンド: {getLocalizedBandDisplayLabel(band, ui)}</div>
+            {editingPattern && band.type === 'detail'
+                ? <div className={styles.sectionHeader}>{ui.itemContent}</div>
+                : <div className={styles.sectionHeader}>バンド: {getLocalizedBandDisplayLabel(band, ui)}</div>}
             <div className={styles.field} data-help="band.enabled">
                 <label className={styles.label}>
                     <input
@@ -745,6 +783,7 @@ function ElementProperties(props: {
     state: State,
     dispatch: React.Dispatch<ActionType>,
     fontList: FontEntry[],
+    fontRegistry: Map<string, FontResource>,
     currentFile: EditorCurrentFile | null,
     openReportTemplates: OpenReportTemplate[],
     onResolvedSubreportTemplates: (templates: OpenReportTemplate[]) => void
@@ -786,42 +825,42 @@ function ElementProperties(props: {
     const supportsStyleBorder = element.kind !== 'line' && element.kind !== 'rectangle' && element.kind !== 'ellipse' && element.kind !== 'path'
     const paintKey = JSON.stringify([currentFile?.workspace, currentFile?.path, elementId])
     // Hide the parent table's basic properties while a table-internal selection is active
+    const dimensions = <>
+        <div className={styles.subHeader}>位置・サイズ</div>
+        <div className={styles.row}>
+            <div className={styles.field} data-help="element.x" data-help-manual>
+                <SizeLabel className={styles.label} dimension="x" unit={unitLabel} />
+                <NumericInput value={UnitUtils.ptToDisplayRounded(element.x, unit)} precision={3}
+                    change={value => updateProp({ x: UnitUtils.displayToPt(value, unit) })} />
+            </div>
+            <div className={styles.field} data-help="element.y" data-help-manual>
+                <SizeLabel className={styles.label} dimension="y" unit={unitLabel} />
+                <NumericInput value={UnitUtils.ptToDisplayRounded(element.y, unit)} precision={3}
+                    change={value => updateProp({ y: UnitUtils.displayToPt(value, unit) })} />
+            </div>
+        </div>
+        <div className={styles.row}>
+            <div className={styles.field} data-help="element.width" data-help-manual>
+                <SizeLabel className={styles.label} dimension="width" unit={unitLabel} />
+                <NumericInput value={UnitUtils.ptToDisplayRounded(element.width, unit)} precision={3}
+                    change={value => updateProp({ width: UnitUtils.displayToPt(value, unit) })} />
+            </div>
+            <div className={styles.field} data-help="element.height" data-help-manual>
+                <SizeLabel className={styles.label} dimension="height" unit={unitLabel} />
+                <NumericInput value={UnitUtils.ptToDisplayRounded(element.height, unit)} precision={3}
+                    change={value => updateProp({ height: UnitUtils.displayToPt(value, unit) })} />
+            </div>
+        </div>
+    </>
     const hideParentProps = element.kind === 'table' && state.tableSelection !== null
 
     return localizeUiNode((
         <>
+            {!hideParentProps && isText && renderTextProperties(element, elementId, bandId, dispatch, unitLabel, unit, hyperlinkOpen, setHyperlinkOpen, fontList, state.template.layoutMode === 'flow', props.fontRegistry.get(style.fontFamily), dimensions)}
             {/* ===== Basic section ===== */}
             {!hideParentProps && <div className={styles.section}>
                 <div className={styles.sectionHeader}>要素: {getLocalizedElementKindLabel(element.kind, ui)} [{element.id}]</div>
-                <div className={styles.subHeader}>位置・サイズ</div>
-                <div className={styles.row}>
-                    <div className={styles.field} data-help="element.x">
-                        <label className={styles.label}>X ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(element.x, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) updateProp({ x: UnitUtils.displayToPt(v, unit) }) }} />
-                    </div>
-                    <div className={styles.field} data-help="element.y">
-                        <label className={styles.label}>Y ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(element.y, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) updateProp({ y: UnitUtils.displayToPt(v, unit) }) }} />
-                    </div>
-                </div>
-                <div className={styles.row}>
-                    <div className={styles.field} data-help="element.width">
-                        <label className={styles.label}>幅 ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(element.width, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) updateProp({ width: UnitUtils.displayToPt(v, unit) }) }} />
-                    </div>
-                    <div className={styles.field} data-help="element.height">
-                        <label className={styles.label}>高さ ({unitLabel})</label>
-                        <CmnInputText className={styles.input}
-                            value={NumberUtils.formatNumber(UnitUtils.ptToDisplayRounded(element.height, unit), 3)}
-                            onBlur={(e) => { const v = NumberUtils.parseNumber(e.target.value); if (v !== undefined) updateProp({ height: UnitUtils.displayToPt(v, unit) }) }} />
-                    </div>
-                </div>
+                {!isText && dimensions}
 
                 {(function () {
                     // Fit-to-parent: only shown for children of frame / tableColumn / tableCell
@@ -926,7 +965,7 @@ function ElementProperties(props: {
                 {supportsStyleBorder && (
                     <div className={styles.section}>
                         <CollapsibleHeader label="ボーダー" open={borderOpen} onToggle={() => setBorderOpen(!borderOpen)} />
-                        {borderOpen && renderBorderSection(style, elementId, bandId, dispatch, unitLabel, unit)}
+                        {borderOpen && renderBorderSection(style, elementId, bandId, dispatch)}
                     </div>
                 )}
 
@@ -937,7 +976,6 @@ function ElementProperties(props: {
                 </div>
 
                 {/* ===== Element-specific sections ===== */}
-                {isText && renderTextProperties(element, elementId, bandId, dispatch, unitLabel, unit, hyperlinkOpen, setHyperlinkOpen, fontList, state.template.layoutMode === 'flow')}
                 {element.kind === 'textField' && renderTextFieldProperties(element, elementId, bandId, dispatch)}
                 {element.kind === 'line' && renderLineProperties(element, elementId, bandId, dispatch)}
                 {(element.kind === 'rectangle' || element.kind === 'ellipse') && renderShapeProperties(element, elementId, bandId, dispatch)}
@@ -974,7 +1012,7 @@ function ElementProperties(props: {
 // =====================================
 function renderBorderSection(
     style: ElementStyle, elementId: string, bandId: string,
-    dispatch: React.Dispatch<ActionType>, unitLabel: string, unit: DisplayUnit
+    dispatch: React.Dispatch<ActionType>
 ) {
     const updateStyle = (s: Partial<ElementStyle>) => Action.updateElementStyle(dispatch, elementId, bandId, s)
     const border = style.border
@@ -1183,12 +1221,23 @@ function renderFlowParagraphControls(
 // =====================================
 // Common text properties (staticText/textField)
 // =====================================
+function TextFitNotice({ element, font }: { element: TemplateElement; font: FontResource }) {
+    const ui = useUiMessages()
+    const clipped = useMemo(() => designTextDoesNotFit(element, font), [element, font])
+    if (!clipped) return null
+    return <div className={styles.fitNotice} role="status">
+        <i aria-hidden className="pi pi-exclamation-triangle" />
+        {ui.textDoesNotFit}
+    </div>
+}
+
 function renderTextProperties(
     element: TemplateElement, elementId: string, bandId: string,
     dispatch: React.Dispatch<ActionType>, unitLabel: string, unit: string,
     hyperlinkOpen: boolean, setHyperlinkOpen: (v: boolean) => void,
     fontList: FontEntry[],
     isFlowLayout: boolean,
+    font: FontResource | undefined, dimensions: React.ReactNode,
 ) {
     const style = element.style
     const updateProp = (p: Partial<TemplateElement>) => Action.updateElement(dispatch, elementId, bandId, p)
@@ -1239,25 +1288,28 @@ function renderTextProperties(
                 )}
             </div>
             <div className={styles.row}>
-                <div className={styles.field} data-help="text.fontSize">
-                    <label className={styles.label}>サイズ (pt)</label>
-                    <CmnInputText className={styles.input} value={NumberUtils.formatNumber(style.fontSize)}
-                        onBlur={(e) => updateStyle({ fontSize: NumberUtils.parseNumber(e.target.value) })} />
+                <div className={styles.field} data-help="text.fontSize" data-help-manual>
+                    <SizeLabel className={styles.label} />
+                    <NumericInput value={style.fontSize} change={fontSize => updateStyle({ fontSize })} />
                 </div>
                 <div className={styles.field}>
                     <label className={styles.label}>装飾</label>
                     <div className={styles.toggleRow}>
-                        <button className={`${styles.toggleButton} ${style.bold ? styles.toggleActive : ''}`}
-                            onClick={() => updateStyle({ bold: !style.bold })} title="太字"><b>B</b></button>
-                        <button className={`${styles.toggleButton} ${style.italic ? styles.toggleActive : ''}`}
+                        <button className={`${styles.toggleButton} ${style.bold ? styles.toggleActive : ''}`} type="button"
+                            aria-pressed={!!style.bold} onClick={() => updateStyle({ bold: !style.bold })} title="太字"><b>B</b></button>
+                        <button className={`${styles.toggleButton} ${style.italic ? styles.toggleActive : ''}`} type="button" aria-pressed={!!style.italic}
                             onClick={() => updateStyle({ italic: !style.italic })} title="斜体"><i>I</i></button>
-                        <button className={`${styles.toggleButton} ${style.underline ? styles.toggleActive : ''}`}
+                        <button className={`${styles.toggleButton} ${style.underline ? styles.toggleActive : ''}`} type="button" aria-pressed={!!style.underline}
                             onClick={() => updateStyle({ underline: !style.underline })} title="下線"><u>U</u></button>
-                        <button className={`${styles.toggleButton} ${style.strikethrough ? styles.toggleActive : ''}`}
+                        <button className={`${styles.toggleButton} ${style.strikethrough ? styles.toggleActive : ''}`} type="button" aria-pressed={!!style.strikethrough}
                             onClick={() => updateStyle({ strikethrough: !style.strikethrough })} title="取消線"><s>S</s></button>
                     </div>
                 </div>
             </div>
+
+            {font && <TextFitNotice element={element} font={font} />}
+
+            {dimensions}
 
             {/* Alignment */}
             <div className={styles.subHeader}>配置</div>
@@ -1584,6 +1636,12 @@ function renderHyperlinkSection(
 // =====================================
 // textField-specific properties
 // =====================================
+function usesFormat(expression: string) {
+    if (!expression.trim() || validateExpressionSource(expression)) return false
+    const { ast } = parseExpressionSource(expression)
+    return ast.type === 'call' && ast.callee.type === 'identifier' && ast.callee.name === 'format'
+}
+
 function renderTextFieldProperties(
     element: TemplateElement, elementId: string, bandId: string,
     dispatch: React.Dispatch<ActionType>
@@ -1593,13 +1651,13 @@ function renderTextFieldProperties(
     return (
         <div className={styles.section}>
             <div className={styles.sectionHeader}>テキストフィールド設定</div>
-            <div className={styles.field} data-help="textField.pattern">
-                <label className={styles.label}>パターン</label>
-                <input className={styles.input} type="text" value={element.pattern} placeholder="例: #,##0.00"
+            {(!!element.pattern || !usesFormat(element.expression)) && <div className={styles.field} data-help="textField.pattern">
+                <label className={styles.label}><ResultFormatLabel /></label>
+                <input className={styles.input} type="text" value={element.pattern}
                     onFocus={() => Action.beginTextInput(dispatch)}
                     onChange={(e) => updateProp({ pattern: e.target.value })}
                     onBlur={() => Action.endTextInput(dispatch)} />
-            </div>
+            </div>}
             <label className={styles.checkbox} data-help="textField.blankWhenNull">
                 <input type="checkbox" checked={element.blankWhenNull}
                     onChange={(e) => updateProp({ blankWhenNull: e.target.checked })} />
@@ -2712,13 +2770,6 @@ function renderTableProperties(element: TemplateElement, elementId: string, band
 // =====================================
 type TableSectionKey = 'header' | 'detail' | 'footer'
 
-type TableOrigin = {
-    row: number,
-    col: number,
-    cell: TableCell
-}
-
-
 function getTableSectionLabel(section: TableSectionKey, ui: UiMessages): string {
     if (section === 'header') return ui.header
     if (section === 'detail') return ui.detailSection
@@ -3019,22 +3070,19 @@ function TablePropertiesPanel(props: {
                     <div className={styles.row}>
                         <div className={styles.field}>
                             <label className={styles.label}>サイズ (pt)</label>
-                            <CmnInputText className={styles.input} value={NumberUtils.formatNumber(selectedColumn.style.fontSize, 0)}
-                                onBlur={(e) => {
-                                    const v = NumberUtils.parseNumber(e.target.value)
-                                    if (v !== undefined) updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { fontSize: Math.max(1, v) })))
-                                }} />
+                            <NumericInput value={selectedColumn.style.fontSize}
+                                change={v => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { fontSize: Math.max(1, v) })))} />
                         </div>
                         <div className={styles.field}>
                             <label className={styles.label}>装飾</label>
                             <div className={styles.toggleRow}>
-                                <button className={`${styles.toggleButton} ${selectedColumn.style.bold ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedColumn.style.bold ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedColumn.style.bold}
                                     onClick={() => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { bold: !selectedColumn.style.bold })))}><b>B</b></button>
-                                <button className={`${styles.toggleButton} ${selectedColumn.style.italic ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedColumn.style.italic ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedColumn.style.italic}
                                     onClick={() => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { italic: !selectedColumn.style.italic })))}><i>I</i></button>
-                                <button className={`${styles.toggleButton} ${selectedColumn.style.underline ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedColumn.style.underline ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedColumn.style.underline}
                                     onClick={() => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { underline: !selectedColumn.style.underline })))}><u>U</u></button>
-                                <button className={`${styles.toggleButton} ${selectedColumn.style.strikethrough ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedColumn.style.strikethrough ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedColumn.style.strikethrough}
                                     onClick={() => updateProp(setTableColumns(element, updateTableColumnStyle(tableColumns, selectedColumnIndex, { strikethrough: !selectedColumn.style.strikethrough })))}><s>S</s></button>
                             </div>
                         </div>
@@ -3296,22 +3344,19 @@ function TablePropertiesPanel(props: {
                     <div className={styles.row}>
                         <div className={styles.field}>
                             <label className={styles.label}>サイズ (pt)</label>
-                            <CmnInputText className={styles.input} value={NumberUtils.formatNumber(selectedPlacement.cell.style.fontSize, 0)}
-                                onBlur={(e) => {
-                                    const v = NumberUtils.parseNumber(e.target.value)
-                                    if (v !== undefined) updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { fontSize: Math.max(1, v) })
-                                }} />
+                            <NumericInput value={selectedPlacement.cell.style.fontSize}
+                                change={v => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { fontSize: Math.max(1, v) })} />
                         </div>
                         <div className={styles.field}>
                             <label className={styles.label}>装飾</label>
                             <div className={styles.toggleRow}>
-                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.bold ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.bold ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedPlacement.cell.style.bold}
                                     onClick={() => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { bold: !selectedPlacement.cell.style.bold })}><b>B</b></button>
-                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.italic ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.italic ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedPlacement.cell.style.italic}
                                     onClick={() => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { italic: !selectedPlacement.cell.style.italic })}><i>I</i></button>
-                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.underline ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.underline ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedPlacement.cell.style.underline}
                                     onClick={() => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { underline: !selectedPlacement.cell.style.underline })}><u>U</u></button>
-                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.strikethrough ? styles.toggleActive : ''}`}
+                                <button className={`${styles.toggleButton} ${selectedPlacement.cell.style.strikethrough ? styles.toggleActive : ''}`} type="button" aria-pressed={!!selectedPlacement.cell.style.strikethrough}
                                     onClick={() => updateCellStyleProp(tableSelection.section, selectedPlacement.row, selectedPlacement.col, { strikethrough: !selectedPlacement.cell.style.strikethrough })}><s>S</s></button>
                             </div>
                         </div>
@@ -3636,7 +3681,12 @@ export default function PropertyPanel(props: Props) {
     const { selectedElementIds, selectedBandId } = state
 
     const panelRef = useRef<HTMLDivElement>(null)
+    const selectedId = selectedElementIds.length === 1 ? selectedElementIds[0] : null
+    useLayoutEffect(() => {
+        if (selectedId !== null) panelRef.current!.parentElement!.scrollTop = 0
+    }, [selectedId, selectedBandId])
     const [helpState, setHelpState] = useState<{ key: string, rect: DOMRect } | null>(null)
+    const textField = helpState?.key === 'text.expression' ? getSelectedElement(state) : undefined
 
     useEffect(function () {
         const panel = panelRef.current
@@ -3646,7 +3696,7 @@ export default function PropertyPanel(props: Props) {
             let el = e.target as HTMLElement | null
             while (el !== null && el !== panel) {
                 const helpKey = el.getAttribute('data-help')
-                if (helpKey !== null) {
+                if (helpKey !== null && !el.hasAttribute('data-help-manual')) {
                     setHelpState({ key: helpKey, rect: el.getBoundingClientRect() })
                     return
                 }
@@ -3670,6 +3720,12 @@ export default function PropertyPanel(props: Props) {
         }
     }, [])
 
+    const band = selectedBandId !== null && renderBandProperties(selectedBandId, state, dispatch, ui, !!props.patternFrame)
+    const bandSettings = props.patternFrame && selectedElementIds.length > 0 ? <details>
+        <summary className={styles.sectionHeader} style={{ cursor: 'pointer' }}>{ui.reportDetails}</summary>
+        {band}
+    </details> : band
+
     return localizeUiNode((
         <div ref={panelRef} className={styles.panel}>
             <div className={styles.panelHeader}>プロパティ</div>
@@ -3677,24 +3733,25 @@ export default function PropertyPanel(props: Props) {
             {}
             {selectedElementIds.length === 1 && selectedBandId !== null && (
                 <>
-                    {renderBandProperties(selectedBandId, state, dispatch, ui)}
                     <ElementProperties
                         elementId={selectedElementIds[0]}
                         bandId={selectedBandId}
                         state={state}
                         dispatch={dispatch}
                         fontList={fontList}
+                        fontRegistry={props.fontRegistry}
                         currentFile={props.currentFile}
                         openReportTemplates={props.openReportTemplates}
                         onResolvedSubreportTemplates={props.onResolvedSubreportTemplates}
                     />
+                    {bandSettings}
                 </>
             )}
 
             {}
             {selectedElementIds.length > 1 && selectedBandId !== null && (
                 <>
-                    {renderBandProperties(selectedBandId, state, dispatch, ui)}
+                    {bandSettings}
                     <div className={styles.section}>
                         <div className={styles.sectionHeader}>選択</div>
                         <div className={styles.field}>
@@ -3706,12 +3763,12 @@ export default function PropertyPanel(props: Props) {
 
             {}
             {selectedElementIds.length === 0 && selectedBandId !== null && (
-                renderBandProperties(selectedBandId, state, dispatch, ui)
+                bandSettings
             )}
 
             {}
             {selectedBandId === null && (
-                renderPageSettings(state, dispatch, props.jsonFiles)
+                renderPageSettings(state, dispatch, props.jsonFiles, ui, props.templateDisplayName, props.patternFrame)
             )}
 
             {helpState !== null && (
@@ -3719,7 +3776,14 @@ export default function PropertyPanel(props: Props) {
                     helpKey={helpState.key}
                     anchorRect={helpState.rect}
                     panelRef={panelRef}
-                />
+                >
+                    {textField && selectedBandId !== null && (
+                        <NumberFormatExamples value={textField.expression} apply={expression => {
+                            Action.updateElement(dispatch, textField.id, selectedBandId, { expression })
+                            setHelpState(null)
+                        }} />
+                    )}
+                </FieldHelpTooltip>
             )}
         </div>
     ), ui)

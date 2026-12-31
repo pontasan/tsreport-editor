@@ -1,4 +1,5 @@
 import { BusinessException } from '@/lib/common/exception/business_exception'
+import { compositionKey } from './composition_key'
 import { DbUtils } from '@/lib/server/utils/db_utils'
 import { randomUUID } from 'crypto'
 import { execFile } from 'child_process'
@@ -88,11 +89,13 @@ export namespace EditorDataArchiveLogic {
 
             try {
                 await DbUtils.transaction(async function (client) {
+                    await client.query('BEGIN')
                     await importTables(client, exportData)
                     // /var/nfs is a bind mount in the container deployment: the directory
                     // itself cannot be removed (EBUSY), so swap its contents instead.
                     await emptyDir(NFS_DIR)
                     await execFileAsync('cp', ['-a', join(extractDir, 'nfs') + '/.', NFS_DIR])
+                    await client.query('COMMIT')
                 })
             } catch (e) {
                 await emptyDir(NFS_DIR)
@@ -114,13 +117,14 @@ async function createSnapshotExportData(): Promise<ExportData> {
     })
 }
 
-async function createExportData(client: ClientBase): Promise<ExportData> {
+export async function createExportData(client: ClientBase): Promise<ExportData> {
     const tableNames = await listTableNames(client)
     const orderedTableNames = await sortTablesByForeignKeys(client, tableNames)
     const tables: ExportTable[] = []
     for (const tableName of orderedTableNames) {
         const sql = SQL`SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) AS rows FROM (SELECT * FROM `
         appendQualifiedTable(sql, tableName)
+        if (tableName === 'systemproperty') sql.append(SQL` WHERE key <> ${compositionKey}`)
         sql.append(SQL` ORDER BY 1) t`)
         const qres = await client.query(sql)
         tables.push({ name: tableName, rows: qres.rows[0].rows })
@@ -133,7 +137,7 @@ async function createExportData(client: ClientBase): Promise<ExportData> {
     }
 }
 
-async function importTables(client: ClientBase, exportData: ExportData): Promise<void> {
+export async function importTables(client: ClientBase, exportData: ExportData): Promise<void> {
     const tableNames = exportData.tables.map(function (table) { return table.name })
     if (tableNames.length === 0) return
     const truncateSql = SQL`TRUNCATE TABLE `
@@ -141,12 +145,15 @@ async function importTables(client: ClientBase, exportData: ExportData): Promise
     truncateSql.append(SQL` RESTART IDENTITY CASCADE`)
     await client.query(truncateSql)
     for (const table of exportData.tables) {
-        if (table.rows.length === 0) continue
+        // Credentials from older archives must not become active on another host.
+        const rows = table.name === 'systemproperty'
+            ? table.rows.filter(row => (row as { key: string }).key !== compositionKey) : table.rows
+        if (rows.length === 0) continue
         const insertSql = SQL`INSERT INTO `
         appendQualifiedTable(insertSql, table.name)
         insertSql.append(SQL` SELECT * FROM jsonb_populate_recordset(NULL::`)
         appendQualifiedTable(insertSql, table.name)
-        insertSql.append(SQL`, ${JSON.stringify(table.rows)}::jsonb)`)
+        insertSql.append(SQL`, ${JSON.stringify(rows)}::jsonb)`)
         await client.query(insertSql)
     }
     await resetSequences(client, tableNames)

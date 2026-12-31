@@ -153,7 +153,7 @@ describe('resolveSubreportTemplateGraph', function () {
     test('loads nested subreport templates from workspace', async function () {
         await mkdir(ROOT_DIR, { recursive: true })
         await writeTemplate('child.report', createReportTemplate('child', "'nested.report'"))
-        await writeTemplate('nested.report', createReportTemplate('nested'))
+        await writeTemplate('nested.report', { ...createReportTemplate('nested'), underlay: { name: 'proof.png' } })
 
         const result = await resolveSubreportTemplateGraph({
             workspace: WORKSPACE,
@@ -164,6 +164,7 @@ describe('resolveSubreportTemplateGraph', function () {
         })
 
         expect(result.valid).toBe(true)
+        expect(result.templates.find(entry => entry.path === 'reports/nested.report')!.template).not.toHaveProperty('underlay')
         expect(result.templates.map(function (entry) { return entry.path }).sort()).toEqual([
             'reports/child.report',
             'reports/nested.report',
@@ -264,4 +265,18 @@ describe('WorkspaceAccessLogic path normalization', function () {
         // Escapes the shared folder → not readable.
         expect(WorkspaceAccessLogic.resolveAccess(access, OWNER, 'designs/../other/a.report').read).toBe(false)
     })
+})
+
+test('only follows nested references in output bands', async () => {
+    const bands = createReportTemplate('child', "'root.report'").bands as Record<string, unknown>[]
+    const options = {
+        workspace: WORKSPACE, rootPath: 'root.report', rootTemplate: createReportTemplate('root'),
+        templateExpression: "'child.report'",
+        openReportTemplates: [{ path: 'child.report', template: { bands: [
+            { ...bands[0], enabled: false }, { ...bands[0], type: 'draft' },
+        ] } }],
+    }
+    expect((await resolveSubreportTemplateGraph(options)).valid).toBe(true)
+    options.openReportTemplates[0].template.bands[0].enabled = true
+    expect((await resolveSubreportTemplateGraph(options)).valid).toBe(false)
 })

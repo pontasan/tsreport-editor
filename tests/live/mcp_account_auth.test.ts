@@ -166,6 +166,28 @@ beforeAll(async function () {
 
 describe('MCP account+key authentication (live)', function () {
 
+    it('requires an existing PDF folder and honors create-only multipart uploads', async function () {
+        const stem = 'pdf-' + randomBytes(8).toString('hex')
+        const cookie = await login('test', 'pass') as string
+        const headers = { cookie, 'X-TemplateV3-Csrf-Token': CSRF }
+        const base = BASE + '/api/workspace/' + testKey + '/files'
+        const file = stem + '.pdf'
+        const data = new FormData()
+        data.set('file', new Blob(['%PDF-1.7'], { type: 'application/pdf' }), file)
+        data.set('path', stem)
+        data.set('create', 'true')
+        const send = () => fetch(base, { method: 'POST', headers, body: data })
+        try {
+            expect((await send()).status).toBe(400)
+            data.set('path', '')
+            const results = await Promise.all([send(), send()])
+            expect(results.map(res => res.status).sort()).toEqual([200, 409])
+            expect(results.find(res => res.status === 409)!.headers.get('x-conflict-reason')).toBe('file-exists')
+        } finally {
+            await fetch(base + '/' + file, { method: 'DELETE', headers })
+        }
+    })
+
     it('streams same-named PDFs in separate workspaces and publishes a contested import only once', async function () {
         const stem = 'pdf-' + randomBytes(8).toString('hex')
         const path = stem + '.pdf'

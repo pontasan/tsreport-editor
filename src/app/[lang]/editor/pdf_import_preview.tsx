@@ -176,7 +176,7 @@ type PreviewProps = {
     placement: PdfImportPreviewPlacement,
     fontRegistry: Map<string, FontResource>,
     defaultFontId: string,
-    /** null hides the band overlay (draft / background destinations) */
+    /** null hides the band overlay (background destination) */
     regions: PdfImportRegionState[] | null,
     onRegionsChange?: (regions: PdfImportRegionState[]) => void,
     /** Which overlay is interactive; defaults to 'bands' backward-compatible behavior via the dialog */

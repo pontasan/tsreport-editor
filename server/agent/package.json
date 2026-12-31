@@ -1,0 +1,1 @@
+{"name":"composition-agent","private":true,"type":"module","dependencies":{"@openai/codex":"^0.180.0"}}

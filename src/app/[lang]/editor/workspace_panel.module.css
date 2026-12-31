@@ -22,6 +22,32 @@
     gap: 0.25rem;
 }
 
+.newButton {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    border: none;
+    border-radius: .1875rem;
+    background: none;
+    color: #155fb0;
+    font: inherit;
+    font-size: .75rem;
+    padding: 0 .375rem;
+    cursor: pointer;
+}
+
+.newButton i {
+    font-size: .6875rem;
+}
+
+.newButton:hover, .newButton:focus-visible {
+    background: #deebff;
+}
+
+.newMenu {
+    font-size: .8125rem;
+}
+
 .iconBtn {
     display: flex;
     align-items: center;
@@ -73,7 +99,7 @@
 }
 
 .wsName {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     color: #333333;
     font-weight: 500;
     white-space: nowrap;
@@ -109,6 +135,23 @@
 .entryItem:hover {
     background-color: #e9ecef;
 }
+
+.destination { min-width: 0; overflow-wrap: anywhere; }
+.folderRow { gap: 0; padding: 0; cursor: default; }
+.folderRow button { border: 0; background: transparent; cursor: pointer; }
+.folderRow .expandToggle { width: 1.5rem; padding: .375rem 0; }
+.folderName {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: .375rem;
+    padding: .375rem .375rem .375rem 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+.folderName:disabled { opacity: .6; cursor: default; }
 
 .entryItem.active {
     background-color: #d4e5f7;
@@ -148,7 +191,7 @@
 }
 
 .entryName {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     color: #555555;
     white-space: nowrap;
     overflow: hidden;

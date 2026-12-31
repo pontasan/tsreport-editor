@@ -1,10 +1,22 @@
 'use client'
 
 import React, { useMemo, useState } from 'react'
+import { useSystem } from '@/lib/client/components/system/hooks'
+import { readJson, jsonRowsIssue } from './json_binding'
 import styles from './json_tree_panel.module.css'
 
+export function useJsonDocument(text: string | undefined, ja: boolean) {
+    return useMemo(() => {
+        if (text === undefined) return
+        const parsed = readJson(text, ja)
+        if ('message' in parsed) return { error: parsed.message }
+        return { parsed: parsed.value, bindable: !jsonRowsIssue(parsed.value, ja) }
+    }, [text, ja])
+}
+
 type Props = {
-    content: string
+    parsed: unknown
+    error?: string
     onNodeClick?: (path: string) => void
 }
 
@@ -31,7 +43,7 @@ function renderObjectNode(key: string | number, obj: Record<string, unknown>, de
     const structuralKeys = getStructuralKeys(obj)
     const isCollapsed = collapsed.has(path)
     const label = typeof key === 'number' ? '[' + key + ']' : key
-    const summary = allKeys.length + ' props'
+    const summary = allKeys.length
 
     if (structuralKeys.length === 0) {
         // No structural children; render as a leaf node.
@@ -117,15 +129,12 @@ function renderNode(key: string | number, value: unknown, depth: number, collaps
 }
 
 export default function JsonTreePanel(props: Props) {
+    const [system] = useSystem()
+    const ja = system.lang === 'ja'
+    const heading = ja ? 'JSONの構造' : 'JSON Structure'
     const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
 
-    const { parsed, error } = useMemo(function (): { parsed: unknown, error: string | null } {
-        try {
-            return { parsed: JSON.parse(props.content), error: null }
-        } catch (e) {
-            return { parsed: null, error: e instanceof Error ? e.message : String(e) }
-        }
-    }, [props.content])
+    const { parsed, error } = props
 
     function toggle(path: string) {
         setCollapsed(function (prev) {
@@ -139,10 +148,10 @@ export default function JsonTreePanel(props: Props) {
         })
     }
 
-    if (error !== null) {
+    if (error !== undefined) {
         return (
             <div className={styles.panel}>
-                <div className={styles.header}>JSON Structure</div>
+                <div className={styles.header}>{heading}</div>
                 <div className={styles.error}>{error}</div>
             </div>
         )
@@ -151,7 +160,7 @@ export default function JsonTreePanel(props: Props) {
     if (!isStructural(parsed)) {
         return (
             <div className={styles.panel}>
-                <div className={styles.header}>JSON Structure</div>
+                <div className={styles.header}>{heading}</div>
                 <div className={styles.primitive}>{String(parsed)}</div>
             </div>
         )
@@ -179,7 +188,7 @@ export default function JsonTreePanel(props: Props) {
         }
     } else {
         const obj = parsed as Record<string, unknown>
-        rootSummary = '{' + Object.keys(obj).length + ' props}'
+        rootSummary = '{' + Object.keys(obj).length + '}'
         if (!rootCollapsed) {
             const structuralKeys = getStructuralKeys(obj)
             const items: React.JSX.Element[] = []
@@ -193,12 +202,12 @@ export default function JsonTreePanel(props: Props) {
 
     return (
         <div className={styles.panel}>
-            <div className={styles.header}>JSON Structure</div>
+            <div className={styles.header}>{heading}</div>
             <div className={styles.tree}>
                 <div className={styles.row} style={{ paddingLeft: '0.5rem' }}
                     onClick={function () { toggle('$'); if (props.onNodeClick !== undefined) props.onNodeClick('$') }}>
                     <span className={styles.expandToggle}>{rootCollapsed ? '\u25B6' : '\u25BC'}</span>
-                    <span className={styles.key}>root</span>
+                    <span className={styles.key}>{ja ? 'ルート' : 'Root'}</span>
                     <span className={styles.badge}>{rootSummary}</span>
                 </div>
                 {rootChildren !== null && rootChildren.length > 0 && (

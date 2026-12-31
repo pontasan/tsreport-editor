@@ -5,7 +5,7 @@ import { useSystem } from "@/lib/client/components/system/hooks"
 import { AuthenticationException } from '@/lib/common/exception/authentication_exception'
 import { BusinessException } from '@/lib/common/exception/business_exception'
 import { ClientTimeoutException } from '@/lib/common/exception/client_timeout_exception'
-import { ConsistencyException } from '@/lib/common/exception/consistency_exception'
+import { ConsistencyException, FileAlreadyExistsException } from '@/lib/common/exception/consistency_exception'
 import { ForbiddenException } from '@/lib/common/exception/forbidden_exception'
 import { GatewayTimeoutException } from '@/lib/common/exception/gateway_timeout_exception'
 import { NetworkDisconnectionException } from '@/lib/common/exception/network_disconnection_exception'
@@ -36,6 +36,11 @@ export function ClientExceptionHandler(props: Props) {
                 return
             } else if (event.reason instanceof AuthenticationException) {
                 SystemAction.logout(sysDispatch)
+                return
+            } else if (event.reason instanceof FileAlreadyExistsException) {
+                SystemAction.showMessage(sysDispatch, props.dictionary.system.exceptionTitle, props.lang === 'ja'
+                    ? '同名のファイルがあります。別のファイル名を入力してください。'
+                    : 'A file with this name already exists. Choose another name.')
                 return
             } else if (event.reason instanceof ConsistencyException) {
                 SystemAction.showMessage(sysDispatch, props.dictionary.system.exceptionTitle, props.dictionary.system.consistencyExceptionMessage)

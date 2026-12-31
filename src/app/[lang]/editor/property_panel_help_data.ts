@@ -554,7 +554,7 @@ export const FIELD_HELP: Record<string, FieldHelpEntry> = {
     // ========================
     'textField.pattern': {
         label: 'パターン',
-        description: '数値・日付・日時の書式パターン。core の format(value, pattern) と同じ書式系を使用し、textField の値を表示直前に整形する。例: カンマ区切り、0埋め、小数精度、日付/日時。',
+        description: '式の結果が数値や日付の場合に表示直前に整形します。式で format() を使って文字列にした場合は空欄にします。',
         examples: ['#,##0.00', '¥#,##0', '0.0%', 'yyyy/MM/dd', 'yyyy-MM-dd HH:mm:ss'],
     },
     'textField.blankWhenNull': {

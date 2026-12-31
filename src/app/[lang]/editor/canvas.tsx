@@ -1,15 +1,16 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { buildSvgPathD, getImageDimensions, type Font, type PdfSourceVectorDef } from 'tsreport-core'
 import { Action } from './action'
 import { isModalDialogOpen } from './modal_state'
 import styles from './canvas.module.css'
+import LayoutPaper from './layout_paper'
 import {
     renderBandTileToCanvas, renderElementToCanvas, planBandCanvasTiles,
     computeTableRenderHeight, elementCanvasTransform, invertAffine, resolveImageSourceRef, transformPoint,
-    type AffineMatrix, type BandCanvasTile, type FitResult,
+    type AffineMatrix, type BandCanvasTile,
 } from './element_renderer'
 import type { FontResource } from './font_loader'
 import { fetchImageBytes, getImageStoreVersion, subscribeImageStore } from './image_store'
@@ -38,7 +39,7 @@ import {
     ActionType, Band, ElementKind, getBandColor, State, TemplateElement,
     createDefaultElement, createDefaultTableCellStyle, createDefaultTableRow,
     findElementInTree, findParentElement, getElementAbsolutePosition, type TableRow,
-    type TableSelection, type TableSectionKey,
+    type TableSectionKey,
 } from './reducer'
 import {
     buildPathD,
@@ -50,7 +51,6 @@ import {
     type PathAnchor,
     type PathSubpath,
 } from './path_model'
-import { UnitUtils } from '@/lib/common/utils/unit_utils'
 import type { UiMessages } from '@/lib/common/i18n/ui_messages'
 import { getLocalizedBandDisplayLabel } from './localized_editor_labels'
 
@@ -462,6 +462,12 @@ type PenDraft = {
 }
 
 type Props = {
+    embedded?: boolean,
+    showValues?: boolean,
+    patternSource?: React.ReactNode,
+    draggedExpression?: React.RefObject<string | null>,
+    paperUnderlay?: State['template']['underlay'],
+    nativeIds?: ReadonlySet<string>,
     state: State,
     dispatch: React.Dispatch<ActionType>,
     fontRegistry: Map<string, FontResource>,
@@ -746,6 +752,17 @@ export default function Canvas(props: Props) {
         x: number, y: number, width: number, height: number
     } | null>(null)
 
+    // Escape ends a native field drag at its source without leaving the band.
+    const draggedExpression = props.draggedExpression
+    useEffect(function () {
+        if (!draggedExpression) return
+        const clearFieldPreview = () => {
+            if (draggedExpression.current) setCreationDrag(null)
+        }
+        document.addEventListener('dragend', clearFieldPreview, true)
+        return () => document.removeEventListener('dragend', clearFieldPreview, true)
+    }, [draggedExpression])
+
     const [penDraft, setPenDraft] = useState<PenDraft | null>(null)
     const penDraftRef = useRef<PenDraft | null>(null)
 
@@ -792,15 +809,18 @@ export default function Canvas(props: Props) {
         if (penDraftRef.current !== null) setCurrentPenDraft(null)
     }, [activeTool])
 
+    const finishPenOnKey = useEffectEvent(finishPenDraft)
+    const cancelPenOnKey = useEffectEvent(cancelPenDraft)
+    const updatePathOnKey = useEffectEvent(updatePathElementGeometry)
     useEffect(function () {
         function handleKeyDown(e: KeyboardEvent) {
             if (penDraftRef.current === null || isModalDialogOpen()) return
             if (e.key === 'Enter') {
                 e.preventDefault()
-                finishPenDraft()
+                finishPenOnKey()
             } else if (e.key === 'Escape') {
                 e.preventDefault()
-                cancelPenDraft()
+                cancelPenOnKey()
             }
         }
         document.addEventListener('keydown', handleKeyDown)
@@ -834,7 +854,7 @@ export default function Canvas(props: Props) {
                 return
             }
 
-            updatePathElementGeometry(element, editing.bandId, next)
+            updatePathOnKey(element, editing.bandId, next)
             Action.commitHistory(dispatch)
             const nextSubpath = next[Math.min(editing.anchor.subpathIndex, next.length - 1)]
             const nextAnchorIndex = nextSubpath === undefined ? 0 : Math.min(editing.anchor.anchorIndex, nextSubpath.anchors.length - 1)
@@ -853,22 +873,6 @@ export default function Canvas(props: Props) {
 
     // Printable area width
     const printableWidth = pageSettings.width - pageSettings.marginLeft - pageSettings.marginRight
-
-    // Printable area height
-    const printableHeight = pageSettings.height - pageSettings.marginTop - pageSettings.marginBottom
-
-    const selectedTableElement = useMemo(function () {
-        if (selectedElementIds.length !== 1 || selectedBandId === null) return null
-        const band = bands.find(function (entry) { return entry.id === selectedBandId })
-        if (band === undefined) return null
-        const element = findElementInTree(band.elements, selectedElementIds[0])
-        if (element === undefined || element.kind !== 'table') return null
-        return element
-    }, [bands, selectedBandId, selectedElementIds])
-
-    useEffect(function () {
-        if (selectedTableElement === null) return
-    }, [selectedTableElement?.id])
 
     // Cache of the source image's natural aspect ratio: sourceRef → { w, h }
     const imageNaturalSizeRef = useRef<Map<string, { w: number, h: number }>>(new Map())
@@ -958,6 +962,8 @@ export default function Canvas(props: Props) {
         })
     }
 
+    const loadSelectedImage = useEffectEvent(ensureImageNaturalSize)
+    const fitSelectedImage = useEffectEvent(applyNaturalAspectRatio)
     // Load the natural size of the selected image element
     useEffect(function () {
         if (selectedBandId === null) return
@@ -966,14 +972,14 @@ export default function Canvas(props: Props) {
             if (band === undefined) continue
             const el = findElementInTree(band.elements, selectedElementIds[i])
             if (el !== undefined && el.kind === 'image') {
-                ensureImageNaturalSize(el, selectedBandId)
+                loadSelectedImage(el, selectedBandId)
                 // lockAspectRatio ON + already cached → apply immediately (handles toggling ON)
                 if (el.lockAspectRatio) {
                     const ref = resolveImageSourceRef(el)
                     if (ref !== null) {
                         const ns = imageNaturalSizeRef.current.get(ref)
                         if (ns !== undefined) {
-                            applyNaturalAspectRatio(el.id, selectedBandId, el.width, el.height, el.x, el.y, ns.w, ns.h)
+                            fitSelectedImage(el.id, selectedBandId, el.width, el.height, el.x, el.y, ns.w, ns.h)
                         }
                     }
                 }
@@ -997,6 +1003,30 @@ export default function Canvas(props: Props) {
             default:
                 return { w: 100, h: 20 }
         }
+    }
+
+    function fieldBounds(event: React.DragEvent<HTMLDivElement>, band: Band) {
+        const size = getDefaultSize('textField', printableWidth)
+        // A dropped data field has no user-drawn extent. Leave room for wrapped values.
+        const insetX = Math.min(8, Math.max(0, (printableWidth - size.w) / 2))
+        const insetY = Math.min(8, Math.max(0, (band.height - size.h) / 2))
+        const point = pointerToLocalPoint(event, event.currentTarget.getBoundingClientRect(),
+            Math.max(0, printableWidth - size.w - insetX), Math.max(0, band.height - size.h - insetY))
+        const x = Math.max(insetX, point.x)
+        const y = Math.max(insetY, point.y)
+        const w = printableWidth - x - insetX
+        const height = Math.min(3 * size.h, band.height - y - insetY)
+        return { x, y, width: w, height }
+    }
+
+    function dropField(event: React.DragEvent<HTMLDivElement>, band: Band) {
+        const expression = props.draggedExpression?.current
+        if (!expression) return
+        event.preventDefault()
+        setCreationDrag(null)
+        const { x, y, width: w, height: h } = fieldBounds(event, band)
+        const element = createDefaultElement('el_' + state.elementIdCounter, 'textField', x, y, w, h)
+        dispatch({ type: 'ADD_ELEMENT', payload: { bandId: band.id, element: { ...element, expression } } })
     }
 
     // Start of element-creation drag
@@ -2599,7 +2629,7 @@ export default function Canvas(props: Props) {
         )
     }
 
-    function renderTableEditorOverlay(element: TemplateElement, bandId: string) {
+    function renderTableEditorOverlay(element: TemplateElement) {
         const columns = getTableColumns(element)
         const columnPositions = computeTableColumnPositions(columns, element.width)
         const isColumnSelected = tableSelection !== null && tableSelection.type === 'column'
@@ -2778,7 +2808,7 @@ export default function Canvas(props: Props) {
                     once at the band level. The selected element still paints its
                     own canvas while interacting so drags/resizes are live even
                     though the batch canvas is frozen. */}
-                {!isEditing && (!batchRendered || (isInteracting && isSelected)) && (
+                {!props.showValues && !isEditing && !props.nativeIds?.has(element.id) && (!batchRendered || (isInteracting && isSelected)) && (
                     <ElementCanvas
                         element={element}
                         fontRegistry={fontRegistry}
@@ -2805,7 +2835,7 @@ export default function Canvas(props: Props) {
                 {element.kind === 'frame' && renderPenDraftOverlay(bandId, element.id, element.width, element.height)}
                 {}
                 {element.kind === 'table' && renderTableCellChildren(element, bandId)}
-                {element.kind === 'table' && isSingleSelected && renderTableEditorOverlay(element, bandId)}
+                {element.kind === 'table' && isSingleSelected && renderTableEditorOverlay(element)}
                 {element.kind === 'path' && isSingleSelected && !isEditing && !usesGeometrySelection && renderPathEditorOverlay(element, bandId)}
                 {}
                 {creationDrag !== null && creationDrag.parentId === element.id && (
@@ -2841,7 +2871,7 @@ export default function Canvas(props: Props) {
         const bandColor = getBandColor(band.type)
         // Above this element count, paint the whole band in one canvas instead of
         // one canvas per element (imported PDF pages can hold hundreds).
-        const batchRendered = countBandElements(band.elements) > BATCH_RENDER_THRESHOLD
+        const batchRendered = !props.nativeIds?.size && countBandElements(band.elements) > BATCH_RENDER_THRESHOLD
         const batchInteractionIds = batchRendered
             ? collectBatchInteractionElementIds(band.elements, new Set([
                 ...selectedElementIds,
@@ -2863,6 +2893,22 @@ export default function Canvas(props: Props) {
                         height: bandHeight,
                         cursor: activeTool !== 'select' ? 'crosshair' : 'default'
                     }}
+                    onDragOver={props.draggedExpression && (event => {
+                        if (props.draggedExpression!.current) {
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = 'copy'
+                            const rect = fieldBounds(event, band)
+                            if (creationDrag?.bandId !== band.id || creationDrag.x !== rect.x || creationDrag.y !== rect.y) {
+                                setCreationDrag({ bandId: band.id, parentId: '', ...rect })
+                            }
+                        }
+                    })}
+                    onDragLeave={props.draggedExpression && (event => {
+                        if (props.draggedExpression!.current && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                            setCreationDrag(null)
+                        }
+                    })}
+                    onDrop={props.draggedExpression && (event => dropField(event, band))}
                     onClick={(e) => handleBandClick(band.id, e)}
                     onDoubleClick={(e) => handleBandDoubleClick(band.id, e)}
                     onMouseDown={(e) => handleBandMouseDown(band.id, e)}
@@ -2886,7 +2932,7 @@ export default function Canvas(props: Props) {
                         {getLocalizedBandDisplayLabel(band, props.messages)}
                     </span>
                     {/* One-pass band painting for element-heavy bands. */}
-                    {batchRendered && (
+                    {batchRendered && !props.showValues && (
                         <BandCanvas
                             band={band}
                             bandWidth={printableWidth}
@@ -2942,17 +2988,10 @@ export default function Canvas(props: Props) {
     }
 
     return (
-        <div className={styles.canvasContainer} onClick={handleCanvasClick} onMouseDown={handleCanvasMouseDown} ref={canvasRef}>
+        <div className={props.embedded ? styles.embedded : styles.canvasContainer} onClick={handleCanvasClick} onMouseDown={handleCanvasMouseDown} ref={canvasRef}>
             <div className={styles.pageWrapper}>
-                {}
-                <div
-                    className={styles.page}
-                    style={{
-                        width: pageSettings.width * zoom,
-                        minHeight: pageSettings.height * zoom
-                    }}
-                >
-                    {}
+                <LayoutPaper paper={pageSettings} scale={zoom} mode={props.embedded ? 'embedded' : 'document'} underlay={props.paperUnderlay}>
+                    {!props.showValues && props.patternSource}
                     <div
                         className={styles.marginGuide}
                         style={{
@@ -3014,7 +3053,7 @@ export default function Canvas(props: Props) {
                         {canvasBands.background !== null && backgroundElementSelected && activeTool === 'select'
                             && renderTransformedPathSelectionOverlay(canvasBands.background, true)}
                     </div>
-                </div>
+                </LayoutPaper>
             </div>
             {}
             {globalMarquee !== null && (

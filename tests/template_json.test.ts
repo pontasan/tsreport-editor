@@ -1,3 +1,6 @@
+import { compileReportDocument, openReportDocument, readReportTemplate, reportModel, saveReportDocument } from 'tsreport-core'
+import { createDefaultTemplate, createDefaultElement, normalizeTemplate } from '../src/app/[lang]/editor/reducer'
+import { toCoreTemplate } from '../src/lib/server/logic/report_batch_logic'
 import { describe, expect, test } from 'vitest'
 import { parseTemplateJson, stringifyTemplateJson } from '../src/lib/common/utils/template_json'
 
@@ -32,4 +35,23 @@ describe('report template JSON binary codec', () => {
         expect(parsed.points).toEqual(value.points)
         expect(parsed.colors).toEqual(value.colors)
     })
+})
+
+test('workspace saves, published snapshots and native templates share the print model', () => {
+    const template = createDefaultTemplate()
+    expect(createDefaultElement).toBe(reportModel.createDefaultElement)
+    expect(normalizeTemplate).toBe(reportModel.normalizeTemplate)
+    const text = createDefaultElement('label', 'textField', 2, 3, 70, 15)
+    text.expression = 'field.label'
+    template.bands.find(b => b.type === 'detail')!.elements = [text]
+    const snapshot = stringifyTemplateJson(template)
+    const workspace = saveReportDocument(template)
+    const print = compileReportDocument(template)
+    expect(toCoreTemplate(parseTemplateJson(snapshot))).toEqual(print)
+    expect(toCoreTemplate(parseTemplateJson(workspace))).toEqual(print)
+    expect(toCoreTemplate(print)).toBe(print)
+    expect(readReportTemplate(snapshot)).toEqual(print)
+    const reopened = openReportDocument(workspace)
+    expect(reopened.bands.find(b => b.type === 'detail')!.elements[0].expression).toBe('field.label')
+    expect(() => toCoreTemplate({ ...template, reportVersion: 2 })).toThrow('version')
 })

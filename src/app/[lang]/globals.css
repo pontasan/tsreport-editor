@@ -170,7 +170,14 @@ p {
   z-index: 1200 !important;
 }
 
+/* The trigger sets the panel's minimum width. Keep long labels from enlarging it. */
+.tsr-compact-dropdown-panel .p-dropdown-items-wrapper {
+  contain: inline-size;
+}
+
 .tsr-compact-dropdown-panel .p-dropdown-item {
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 0.75rem;
   padding: 0.3rem 0.6rem;
   line-height: 1.2;

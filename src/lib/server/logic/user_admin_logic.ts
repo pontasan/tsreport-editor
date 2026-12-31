@@ -172,6 +172,7 @@ export namespace UserAdminLogic {
     // on a later purge), never a live account with missing data.
     export async function removeAccountFiles(files: PurgedAccountFiles): Promise<void> {
         await rm(WorkspacePaths.dirForWorkspaceKey(files.workspaceKey), { recursive: true, force: true })
+        await rm(WorkspacePaths.proofsForWorkspace(files.workspaceKey), { recursive: true, force: true })
         await rm(fontDirForAccount(files.accountId), { recursive: true, force: true })
         for (const pdfPath of files.pdfPaths) {
             await rm(pdfPath, { force: true })

@@ -16,7 +16,7 @@ import type { ReportTemplate, TemplateElement, TableRow } from './reducer'
 import { getTableColumns, getTableSectionRows, tableBackground } from './table_editor_model'
 import { resolveEditorCanvasImage, resolveEditorWorkspacePath, type EditorCurrentFile } from './resource_resolver'
 import { type OpenReportTemplate } from './subreport_support'
-import { convertEditorTemplateToCore, convertShapeStroke } from './template_converter'
+import { compileReportDocument, convertShapeStroke } from 'tsreport-core'
 import { dirnamePosix } from '@/lib/common/utils/workspace_path'
 import { buildRenderPathArrays } from './path_model'
 import type { Band } from './reducer'
@@ -50,7 +50,7 @@ export function computeTableRenderHeight(
     const group = layoutTable(tableDef, 0, 0, element.width, rows, {
         fontMap,
         resolveExpression: function resolveExpression(expression: string): string { return expression },
-        measureCellElements: function measureCellElements(elements: unknown[], cellWidth: number): number {
+        measureCellElements: function measureCellElements(elements: unknown[]): number {
             const elems = elements as TemplateElement[]
             let maxBottom = 0
             for (let i = 0; i < elems.length; i++) {
@@ -264,7 +264,7 @@ export function prepareBandRender(
         if (importedStart < 0) return
         const importedElements = sanitizePendingBatchImages(band.elements.slice(importedStart, end), currentFile)
         const hostTemplate = createBandHostTemplate(importedElements, bandWidth, bandHeight)
-        const coreTemplate = convertEditorTemplateToCore(hostTemplate)
+        const coreTemplate = compileReportDocument(hostTemplate)
         const fontMap = buildFontMap(fontRegistry, null)
         const workingDirectory = currentFile !== null ? dirnamePosix(currentFile.path) : undefined
         const report = createReport(coreTemplate, { rows: [{}] }, {
@@ -781,7 +781,7 @@ function buildTableNodes(
     const group = layoutTable(tableDef, 0, 0, element.width, rows, {
         fontMap,
         resolveExpression: function resolveExpression(expression: string): string { return expression },
-        renderCellElements: function renderCellElements(elements: unknown[], cellWidth: number, cellHeight: number): RenderNode[] {
+        renderCellElements: function renderCellElements(elements: unknown[]): RenderNode[] {
             const result: RenderNode[] = []
             const elems = elements as TemplateElement[]
             for (let i = 0; i < elems.length; i++) {
@@ -798,7 +798,7 @@ function buildTableNodes(
             }
             return result
         },
-        measureCellElements: function measureCellElements(elements: unknown[], cellWidth: number): number {
+        measureCellElements: function measureCellElements(elements: unknown[]): number {
             const elems = elements as TemplateElement[]
             let maxBottom = 0
             for (let i = 0; i < elems.length; i++) {
@@ -948,7 +948,7 @@ function buildCoreHostNodes(
     currentFile: EditorCurrentFile | null,
     resources?: ReportResources,
 ): { nodes: RenderNode[], images?: Record<string, string | Uint8Array> } | null {
-    const hostTemplate = convertEditorTemplateToCore(createSubreportHostTemplate(element))
+    const hostTemplate = compileReportDocument(createSubreportHostTemplate(element))
     const fontMap = buildFontMap(fontRegistry, null)
     const workingDirectory = currentFile !== null ? dirnamePosix(currentFile.path) : undefined
     const report = createReport(hostTemplate, { rows: [{}] }, { fontMap, workingDirectory, resources })
@@ -1138,7 +1138,7 @@ export function buildRenderNodes(
             const expr = element.formula || element.expression
             const mFont = mathFonts[element.mathFontFamily]
             if (!expr || mFont === undefined) {
-                buildPlaceholderNodes(nodes, w, h, expr ? '[Math]' : '[f(x)]', defaultFontId, style.forecolor)
+                buildPlaceholderNodes(nodes, w, h, expr ? '[Math]' : '[f(x)]', defaultFontId)
             } else {
                 const mathSize = buildMathNodes(nodes, element, mFont, element.mathFontFamily)
                 // Match the core engine: a formula larger than the element box
@@ -1158,7 +1158,7 @@ export function buildRenderNodes(
             break
         }
         case 'svg':
-            buildSvgNodes(nodes, element, defaultFontId, style.forecolor)
+            buildSvgNodes(nodes, element, defaultFontId)
             break
         case 'frame': {
             const hasClipPath = element.frameClipPathD !== ''
@@ -1192,7 +1192,7 @@ export function buildRenderNodes(
             buildCrosstabSchematicNodes(nodes, element, w, h, defaultFontId)
             break
         case 'subreport':
-            buildPlaceholderNodes(nodes, w, h, '[Subreport]', defaultFontId, style.forecolor)
+            buildPlaceholderNodes(nodes, w, h, '[Subreport]', defaultFontId)
             break
         case 'break':
             nodes.push({ type: 'line', x1: 0, y1: h / 2, x2: w, y2: h / 2, lineWidth: 1, color: '#FF6600', dash: [4, 4] })
@@ -1384,7 +1384,7 @@ function buildImageNodes(
     if (style.mode === 'opaque') {
         nodes.push(buildBackgroundRect(element.width, element.height, style.backcolor))
     }
-    buildPlaceholderNodes(nodes, element.width, element.height, '[Image]', defaultFontId, style.forecolor)
+    buildPlaceholderNodes(nodes, element.width, element.height, '[Image]', defaultFontId)
     return { handledByCore: false }
 }
 
@@ -1394,11 +1394,10 @@ function buildSvgNodes(
     nodes: RenderNode[],
     element: TemplateElement,
     defaultFontId: string,
-    color: string,
 ): void {
     const svgData = resolveSvgLiteral(element.svgContent)
     if (svgData === null) {
-        buildPlaceholderNodes(nodes, element.width, element.height, '[SVG]', defaultFontId, color)
+        buildPlaceholderNodes(nodes, element.width, element.height, '[SVG]', defaultFontId)
         return
     }
     nodes.push({
@@ -1506,27 +1505,8 @@ function mergeImages(
 // Build render nodes for text elements.
 // Build the text group with core renderTextToGroup, then add background and border.
 // Match core renderElement by drawing decoration with the fitWidth-adjusted group size.
-function buildTextNodes(
-    nodes: RenderNode[],
-    element: TemplateElement,
-    measurer: TextMeasurer,
-    fontId: string,
-): FitResult | null {
-    const { style } = element
-    const text = element.kind === 'staticText' ? element.text : element.expression
-    const w = element.width
-    const h = element.height
-    const contentWidth = w - style.padding.left - style.padding.right
-
-    // No text or content area; draw only background and border with the original size.
-    if (!text || contentWidth <= 0) {
-        if (style.mode === 'opaque') {
-            nodes.push(buildBackgroundRect(w, h, style.backcolor))
-        }
-        pushBorderNodes(nodes, style.border, w, h)
-        return null
-    }
-
+function layoutDesignText(element: TemplateElement, text: string, measurer: TextMeasurer, fontId: string) {
+    const { style, width: w, height: h } = element
     // Build text render nodes with core renderTextToGroup.
     const textStyle: TextContentStyle = {
         fontFamily: fontId,
@@ -1543,7 +1523,7 @@ function buildTextNodes(
         direction: element.direction,
     }
 
-    const textNode = renderTextToGroup(text, {
+    return renderTextToGroup(text, {
         x: 0, y: 0, width: w, height: h,
         lineSpacing: {
             type: element.lineSpacingType,
@@ -1566,6 +1546,41 @@ function buildTextNodes(
         outlineText: element.pdfTextMode === 'outline' || element.outlineText,
         pdfFontMode: element.pdfTextMode === 'system' ? 'reference' : undefined,
     }, textStyle, measurer, false)
+}
+
+// Inspect the same content and line breaks as the design canvas, before decoration.
+export function designTextDoesNotFit(element: TemplateElement, resource: FontResource): boolean {
+    const { style } = element
+    if (element.kind === 'staticText' && (element.markup !== 'none' || style.rotation !== 0)) return false
+    const text = element.kind === 'staticText' ? element.text : element.expression
+    if (!text.trim()) return false
+    if (element.width <= style.padding.left + style.padding.right) return true
+    const result = layoutDesignText(element, text, resource.measurer, resource.fontId)
+    return result.type === 'group' && !result.children.some(child => child.type === 'text' && child.text.trim())
+}
+
+function buildTextNodes(
+    nodes: RenderNode[],
+    element: TemplateElement,
+    measurer: TextMeasurer,
+    fontId: string,
+): FitResult | null {
+    const { style } = element
+    const text = element.kind === 'staticText' ? element.text : element.expression
+    const w = element.width
+    const h = element.height
+    const contentWidth = w - style.padding.left - style.padding.right
+
+    // No text or content area; draw only background and border with the original size.
+    if (!text || contentWidth <= 0) {
+        if (style.mode === 'opaque') {
+            nodes.push(buildBackgroundRect(w, h, style.backcolor))
+        }
+        pushBorderNodes(nodes, style.border, w, h)
+        return null
+    }
+
+    const textNode = layoutDesignText(element, text, measurer, fontId)
 
     if (textNode.type === 'group') {
         const group = textNode as RenderGroup
@@ -1716,7 +1731,6 @@ function buildPlaceholderNodes(
     w: number, h: number,
     label: string,
     fontId: string,
-    color: string,
 ): void {
     nodes.push({ type: 'rect', x: 0, y: 0, width: w, height: h, stroke: '#999999', strokeWidth: 1 })
     // Centered label text.

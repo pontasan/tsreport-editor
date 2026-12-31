@@ -17,8 +17,7 @@ import SQL from 'sql-template-strings'
 import { createNodeExternalRasterImageDecoder, createReport, Font, renderToPdf, type DataSource, type FontMap, type RenderDocument, type ReportTemplate as CoreTemplate, type SubreportTemplateResolver } from 'tsreport-core'
 import { collectLoadedFonts, ensureFont, fontDirForAccount, listAccountFontIds } from './font_resolver'
 import { parseTemplateJson } from '@/lib/common/utils/template_json'
-import { convertEditorTemplateToCore } from '../../../app/[lang]/editor/template_converter'
-import { normalizeTemplate, type ReportTemplate as EditorTemplate } from '../../../app/[lang]/editor/reducer'
+import { resolveReportTemplate, isReportInput } from 'tsreport-core'
 
 // Re-exported for existing importers (preview logic, MCP).
 export {
@@ -283,24 +282,8 @@ function createServerImageResolver(workspaceRoot: string, workingDirectory: stri
 
 // Exported so the preview resource API converts templates with the exact same rules as the batch.
 export function toCoreTemplate(template: unknown): CoreTemplate {
-    if (isEditorTemplate(template)) {
-        // The editor always normalizes raw JSON when opening a file (form.tsx), so
-        // tag snapshots and workspace .report files must pass through the same
-        // normalization before conversion.
-        return convertEditorTemplateToCore(normalizeTemplate(template))
-    }
-    if (isCoreTemplate(template)) {
-        return template
-    }
-    throw new BusinessException('テンプレートJSONの形式が不正です。')
-}
-
-function isEditorTemplate(value: unknown): value is EditorTemplate {
-    return isRecord(value) && Array.isArray(value.bands)
-}
-
-function isCoreTemplate(value: unknown): value is CoreTemplate {
-    return isRecord(value) && isRecord(value.page) && isRecord(value.bands)
+    if (!isReportInput(template)) throw new BusinessException('テンプレートJSONの形式が不正です。')
+    return resolveReportTemplate(template)
 }
 
 function toDataSource(value: unknown): ApiDataSource {

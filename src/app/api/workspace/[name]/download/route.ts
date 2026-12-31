@@ -1,4 +1,5 @@
-import { lstat, readFile } from 'fs/promises'
+import { openAsBlob } from 'node:fs'
+import { lstat } from 'fs/promises'
 import { basename } from 'path'
 import { Readable } from 'stream'
 import { BusinessException } from '@/lib/common/exception/business_exception'
@@ -30,12 +31,12 @@ export async function GET(
         }
 
         if (targetStat.isFile()) {
-            const data = await readFile(targetPath)
-            const fileType = detectFileType(data)
+            const data = await openAsBlob(targetPath)
+            const fileType = detectFileType(Buffer.from(await data.slice(0, 1024).arrayBuffer()))
             return new NextResponse(data, {
                 headers: {
                     'Content-Type': fileType.mimeType,
-                    'Content-Length': String(data.length),
+                    'Content-Length': String(data.size),
                     'Content-Disposition': downloadContentDisposition(basename(relativePath)),
                     'Cache-Control': 'private, no-store',
                     'X-Content-Type-Options': 'nosniff',

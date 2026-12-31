@@ -11,6 +11,7 @@ import {
     SUPPORTED_LANGUAGE_CODES,
     SUPPORTED_LANGUAGES,
 } from '../src/lib/common/i18n/languages'
+import { localizeUiText } from '../src/lib/client/i18n/localize_ui_node'
 import { UI_MESSAGE_IDS, UI_SOURCE_MESSAGE_IDS, type UiMessageId } from '../src/lib/common/i18n/ui_messages'
 import { CLIENT_DICTIONARIES, getClientCatalog } from '../src/lib/server/i18n/dictionaries/client/catalog'
 import { getLocalizedBandLabel, getLocalizedElementKindLabel } from '../src/app/[lang]/editor/localized_editor_labels'
@@ -112,6 +113,19 @@ describe('editor internationalization', function () {
             const unitStart = value.indexOf(' (')
             const sourceText = unitStart > 0 ? value.substring(0, unitStart) : value
             expect(UI_SOURCE_MESSAGE_IDS[sourceText], value).toBeDefined()
+        }
+    })
+
+    it('distinguishes letter spacing, word spacing and the first-line indent from their heading', function () {
+        const labels = ['字間', '語間', '先頭行字下げ']
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            const ui = getClientCatalog(language).ui
+            const names = labels.map(label => localizeUiText(label, ui))
+            expect(names).toEqual([ui.letterSpacing, ui.wordSpacing, ui.firstLineIndent])
+            expect(new Set([localizeUiText('間隔・インデント', ui), ...names]).size).toBe(4)
+            expect(labels.map(label => localizeUiText(label + ' (pt)', ui))).toEqual(names.map(name => name + ' (pt)'))
+            if (language === 'ja') expect(names).toEqual(labels)
+            if (language === 'en') expect(names).toEqual(['Letter spacing', 'Word spacing', 'First-line indent'])
         }
     })
 

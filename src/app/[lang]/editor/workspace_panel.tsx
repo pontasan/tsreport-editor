@@ -2,12 +2,14 @@
 
 import { Button } from 'primereact/button'
 import { Dialog } from 'primereact/dialog'
+import { Image } from 'primereact/image'
 import { InputText } from 'primereact/inputtext'
-import { useEffect, useRef, useState } from 'react'
+import { Menu } from 'primereact/menu'
+import { usePopupMenu } from './use_dropdown_auto_close'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Progress } from '@/lib/client/components/progress/progress'
 import { useSystem } from '@/lib/client/components/system/hooks'
-import { Action, SharedInNode } from './action'
+import { Action, SharedInNode, type LayoutRequest } from './action'
 import FolderShareDialog from './folder_share_dialog'
 import styles from './workspace_panel.module.css'
 
@@ -16,6 +18,7 @@ type FileEntry = Action.WorkspaceFileEntry
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.dxf', '.webp', '.avif', '.bmp', '.ico', '.tiff', '.tif'])
 
 function getFileIconInfo(name: string): { icon: string, className: string } {
+    if (/\.layout$/i.test(name)) return { icon: 'pi pi-objects-column', className: styles.report }
     if (name.endsWith('.report')) return { icon: 'pi pi-file-edit', className: styles.report }
     if (name.endsWith('.json')) return { icon: 'pi pi-code', className: styles.json }
     const dotIdx = name.lastIndexOf('.')
@@ -37,17 +40,19 @@ type FilePreview = {
 
 type PromptTarget =
     | { type: 'CREATE_DIR', workspace: string, parentPath: string }
-    | { type: 'CREATE_REPORT', workspace: string, parentPath: string }
-    | { type: 'CREATE_JSON', workspace: string, parentPath: string }
     | { type: 'RENAME_ENTRY', workspace: string, parentPath: string, oldName: string, isDirectory: boolean }
 
 // Permissions for a workspaceKey/path pair: the own workspace always grants
 // full access, a shared-in folder inherits the nearest matching grant.
 type Perms = { canRead: boolean, canWrite: boolean, isOwn: boolean }
 
+export type FilePicker = { extension: string; folders?: boolean; choose(workspace: string, path: string): void }
+export type FileCreation = { workspace: string; path: string; extension: '.report' | '.json' }
+
 type Props = {
-    onCreateReport: (workspace: string, parentPath: string, fileName: string) => Promise<void>
-    onCreateJson: (workspace: string, parentPath: string, fileName: string) => Promise<void>
+    picker?: FilePicker
+    onLayout(request: LayoutRequest): void
+    onCreate(request: FileCreation): void
     onOpenReport: (workspace: string, filePath: string) => void
     onOpenJson: (workspace: string, filePath: string) => void
     onRenameFile: (workspace: string, oldPath: string, newPath: string) => void
@@ -99,6 +104,7 @@ export default function WorkspacePanel(props: Props) {
     const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set())
     const [entries, setEntries] = useState<Map<string, FileEntry[]>>(() => new Map())
     const fileInputRef = useRef<HTMLInputElement>(null)
+    const createMenu = usePopupMenu()
     const uploadTargetRef = useRef<{ workspace: string; path: string }>({ workspace: '', path: '' })
 
     const [filePreview, setFilePreview] = useState<FilePreview | null>(null)
@@ -126,12 +132,17 @@ export default function WorkspacePanel(props: Props) {
     function fetchTree() {
         Action.getWorkspaceTree().then(function (tree) {
             setOwnKey(tree.own.workspaceKey)
+            if (props.picker && !ownKey) {
+                setExpandedPaths(new Set([tree.own.workspaceKey]))
+                fetchEntries(tree.own.workspaceKey, '')
+            }
             setSharedIn(tree.sharedIn)
             setSharedOutPaths(new Set(tree.sharedOutPaths))
         })
     }
 
-    useEffect(fetchTree, [])
+    const initializeTree = useEffectEvent(fetchTree)
+    useEffect(() => { initializeTree() }, [])
 
     // Resolve the permissions for a workspaceKey/path pair.
     function permsFor(workspaceKey: string, path: string): Perms {
@@ -313,16 +324,6 @@ export default function WorkspacePanel(props: Props) {
                 // directory becomes visible in the tree.
                 expandToPath(target.workspace, target.parentPath)
             })
-        } else if (target.type === 'CREATE_REPORT') {
-            const fullName = value.endsWith('.report') ? value : value + '.report'
-            props.onCreateReport(target.workspace, target.parentPath, fullName).then(function () {
-                expandToPath(target.workspace, target.parentPath)
-            })
-        } else if (target.type === 'CREATE_JSON') {
-            const fullName = value.endsWith('.json') ? value : value + '.json'
-            props.onCreateJson(target.workspace, target.parentPath, fullName).then(function () {
-                expandToPath(target.workspace, target.parentPath)
-            })
         } else if (target.type === 'RENAME_ENTRY') {
             const oldPath = target.parentPath === '' ? target.oldName : target.parentPath + '/' + target.oldName
             Action.renameEntry(target.workspace, oldPath, value).then(function () {
@@ -371,16 +372,6 @@ export default function WorkspacePanel(props: Props) {
         showPrompt(ui.newDirectoryName, { type: 'CREATE_DIR', workspace: workspace, parentPath: parentPath })
     }
 
-    // Create a new report file
-    function handleCreateReport(workspace: string, parentPath: string) {
-        showPrompt(ui.reportFileName, { type: 'CREATE_REPORT', workspace: workspace, parentPath: parentPath })
-    }
-
-    // Create a new JSON file
-    function handleCreateJson(workspace: string, parentPath: string) {
-        showPrompt(ui.jsonFileName, { type: 'CREATE_JSON', workspace: workspace, parentPath: parentPath })
-    }
-
     // Start a file upload
     function handleUploadClick(workspace: string, path: string) {
         uploadTargetRef.current = { workspace, path }
@@ -426,6 +417,11 @@ export default function WorkspacePanel(props: Props) {
 
     // Handle a file click
     function handleFileClick(workspace: string, parentPath: string, entryName: string) {
+        if (/\.layout$/i.test(entryName)) {
+            const path = parentPath === '' ? entryName : parentPath + '/' + entryName
+            props.onLayout({ workspace, path, create: false, canWrite: permsFor(workspace, path).canWrite })
+            return
+        }
         if (entryName.endsWith('.report')) {
             const filePath = parentPath === '' ? entryName : parentPath + '/' + entryName
             props.onOpenReport(workspace, filePath)
@@ -456,14 +452,27 @@ export default function WorkspacePanel(props: Props) {
                 <button
                     className={styles.iconBtn}
                     {...tip(ui.newReport)}
-                    onClick={function (e) { e.stopPropagation(); handleCreateReport(workspace, parentPath) }}
+                    aria-label={ui.newReport}
+                    onClick={function (e) { e.stopPropagation(); props.onCreate({ workspace, path: parentPath, extension: '.report' }) }}
                 >
                     <i className="pi pi-file-plus"></i>
                 </button>
                 <button
                     className={styles.iconBtn}
+                    {...tip(system.lang === 'ja' ? '新規レイアウト' : 'New layout')}
+                    aria-label={system.lang === 'ja' ? '新規レイアウト' : 'New layout'}
+                    onClick={e => {
+                        e.stopPropagation()
+                        props.onLayout({ workspace, path: parentPath, create: true, canWrite: true })
+                    }}
+                >
+                    <i className="pi pi-objects-column" />
+                </button>
+                <button
+                    className={styles.iconBtn}
                     {...tip(ui.newJson)}
-                    onClick={function (e) { e.stopPropagation(); handleCreateJson(workspace, parentPath) }}
+                    aria-label={ui.newJson}
+                    onClick={function (e) { e.stopPropagation(); props.onCreate({ workspace, path: parentPath, extension: '.json' }) }}
                 >
                     <i className="pi pi-code"></i>
                 </button>
@@ -486,7 +495,27 @@ export default function WorkspacePanel(props: Props) {
     }
 
     // Render a file/directory entry
+    function folderRow(workspace: string, path: string, name: string, expanded: boolean, writable: boolean, owner?: string) {
+        const selected = props.currentFile?.workspace === workspace && props.currentFile.path === path
+        const ja = system.lang === 'ja'
+        const toggle = expanded ? (ja ? '折りたたむ' : 'Collapse') : (ja ? '展開' : 'Expand')
+        return <div className={styles.entryItem + ' ' + styles.folderRow + (selected ? ' ' + styles.active : '')}>
+            <button type="button" aria-expanded={expanded} aria-label={toggle + ' ' + name}
+                className={styles.expandToggle} onClick={() => toggleExpand(workspace, path)}>
+                {expanded ? '▼' : '▶'}
+            </button>
+            <button type="button" className={styles.folderName} aria-pressed={selected} disabled={!writable}
+                onClick={() => props.picker!.choose(workspace, path)}>
+                <i aria-hidden className={'pi pi-folder ' + styles.entryIcon + ' ' + styles.dir} />
+                <span className={styles.entryName}>{name}</span>
+                {owner && <span className={styles.sharedOwner}>{owner}</span>}
+                {!writable && <i className="pi pi-lock" aria-label={ja ? '読み取り専用' : 'Read only'} />}
+            </button>
+        </div>
+    }
+
     function renderEntry(workspace: string, parentPath: string, entry: FileEntry, depth: number) {
+        if (props.picker && !entry.isDirectory && (props.picker.folders || !entry.name.toLowerCase().endsWith(props.picker.extension))) return null
         const entryPath = parentPath === '' ? entry.name : parentPath + '/' + entry.name
         const key = workspace + '/' + entryPath
         const isExpanded = expandedPaths.has(key)
@@ -497,7 +526,7 @@ export default function WorkspacePanel(props: Props) {
             const isSharedOut = perms.isOwn && sharedOutPaths.has(entryPath)
             return (
                 <div key={entry.name}>
-                    <div
+                    {props.picker?.folders ? folderRow(workspace, entryPath, entry.name, isExpanded, perms.canWrite) : <div
                         className={styles.entryItem}
                         style={{ paddingLeft: (0.375 + depth * 0.75) + 'rem' }}
                         onClick={function () { toggleExpand(workspace, entryPath) }}
@@ -510,7 +539,7 @@ export default function WorkspacePanel(props: Props) {
                         {isSharedOut && (
                             <i className={'pi pi-share-alt ' + styles.sharedBadge} {...tip(ui.shared)}></i>
                         )}
-                        <span className={styles.entryActions}>
+                        <span className={styles.entryActions} style={props.picker ? { display: 'none' } : undefined}>
                             <a
                                 className={styles.iconBtn}
                                 href={Action.getWorkspaceDownloadUrl(workspace, entryPath)}
@@ -550,7 +579,7 @@ export default function WorkspacePanel(props: Props) {
                                 </button>
                             )}
                         </span>
-                    </div>
+                    </div>}
                     {isExpanded && loadingKeys.has(key) && childEntries === undefined && (
                         <div className={styles.children}>
                             <div className={styles.loadingEntry} style={{ paddingLeft: (0.375 + (depth + 1) * 0.75) + 'rem' }}>
@@ -580,12 +609,22 @@ export default function WorkspacePanel(props: Props) {
                 <div
                     className={styles.entryItem + (isActive ? ' ' + styles.active : '')}
                     style={{ paddingLeft: (0.375 + depth * 0.75) + 'rem' }}
-                    onClick={function () { handleFileClick(workspace, parentPath, entry.name) }}
+                    role={props.picker ? 'button' : undefined}
+                    aria-label={props.picker ? entry.name : undefined}
+                    aria-pressed={props.picker ? isActive : undefined}
+                    tabIndex={props.picker ? 0 : undefined}
+                    onKeyDown={e => {
+                        if (props.picker && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault()
+                            props.picker.choose(workspace, filePath)
+                        }
+                    }}
+                    onClick={() => props.picker ? props.picker.choose(workspace, filePath) : handleFileClick(workspace, parentPath, entry.name)}
                 >
                     <span className={styles.expandPlaceholder} />
                     <i className={fileIcon.icon + ' ' + styles.entryIcon + (fileIcon.className !== '' ? ' ' + fileIcon.className : '')}></i>
                     <span className={styles.entryName} {...tip(entry.name)}>{entry.name}</span>
-                    <span className={styles.entryActions}>
+                    <span className={styles.entryActions} style={props.picker ? { display: 'none' } : undefined}>
                         <a
                             className={styles.iconBtn}
                             href={Action.getWorkspaceDownloadUrl(workspace, filePath)}
@@ -627,7 +666,7 @@ export default function WorkspacePanel(props: Props) {
 
         return (
             <div>
-                <div
+                {props.picker?.folders ? folderRow(ownKey, '', '/', isExpanded, true) : <div
                     className={styles.wsItem}
                     onClick={function () { toggleExpand(ownKey, '') }}
                 >
@@ -636,7 +675,7 @@ export default function WorkspacePanel(props: Props) {
                     </span>
                     <i className={'pi pi-folder ' + styles.wsIcon}></i>
                     <span className={styles.wsName} {...tip('/')}>/</span>
-                    <span className={styles.wsActions}>
+                    <span className={styles.wsActions} style={props.picker ? { display: 'none' } : undefined}>
                         <a
                             className={styles.iconBtn}
                             href={Action.getWorkspaceDownloadUrl(ownKey, '')}
@@ -649,7 +688,7 @@ export default function WorkspacePanel(props: Props) {
                         </a>
                         {renderCreateButtons(ownKey, '')}
                     </span>
-                </div>
+                </div>}
                 {isExpanded && loadingKeys.has(ownKey) && wsEntries === undefined && (
                     <div className={styles.children}>
                         <div className={styles.loadingEntry} style={{ paddingLeft: '1.125rem' }}>
@@ -680,7 +719,7 @@ export default function WorkspacePanel(props: Props) {
 
         return (
             <div key={node.id}>
-                <div
+                {props.picker?.folders ? folderRow(node.ownerWorkspaceKey, node.path, baseName, isExpanded, node.canWrite, node.ownerLabel) : <div
                     className={styles.wsItem}
                     onClick={function () { toggleExpand(node.ownerWorkspaceKey, node.path) }}
                 >
@@ -691,7 +730,7 @@ export default function WorkspacePanel(props: Props) {
                     <span className={styles.wsName} {...tip(formatMessage(ui.sharedBy, { owner: node.ownerLabel }) + ' / ' + baseName)}>{baseName}</span>
                     <i className={'pi pi-share-alt ' + styles.sharedBadge} {...tip(formatMessage(ui.sharedBy, { owner: node.ownerLabel }))}></i>
                     <span className={styles.sharedOwner}>{node.ownerLabel}</span>
-                    <span className={styles.wsActions}>
+                    <span className={styles.wsActions} style={props.picker ? { display: 'none' } : undefined}>
                         <a
                             className={styles.iconBtn}
                             href={Action.getWorkspaceDownloadUrl(node.ownerWorkspaceKey, node.path)}
@@ -714,7 +753,7 @@ export default function WorkspacePanel(props: Props) {
                             <i className="pi pi-times"></i>
                         </button>
                     </span>
-                </div>
+                </div>}
                 {isExpanded && loadingKeys.has(key) && nodeEntries === undefined && (
                     <div className={styles.children}>
                         <div className={styles.loadingEntry} style={{ paddingLeft: '1.125rem' }}>
@@ -735,14 +774,29 @@ export default function WorkspacePanel(props: Props) {
     return (
         <div className={styles.panel}>
             <div className={styles.panelHeader}>
-                <span>{ui.workspace}</span>
+                {props.picker?.folders
+                    ? <span className={styles.destination}>{system.lang === 'ja' ? '保存先' : 'Save in'}　/{props.currentFile?.path}</span>
+                    : <span>{ui.workspace}</span>}
                 <span className={styles.headerActions}>
-                    <button className={styles.iconBtn} {...tip(ui.refresh)} onClick={handleRefresh}>
-                        <i className="pi pi-refresh"></i>
+                    {!props.picker && <>
+                        <button type="button" className={styles.newButton} {...createMenu.trigger}>
+                            <i className="pi pi-plus" aria-hidden />{system.lang === 'ja' ? '新規' : 'New'}
+                        </button>
+                        <Menu {...createMenu.menu} className={styles.newMenu} pt={{ icon: { 'aria-hidden': true } }} model={[
+                            { label: ui.newReport, icon: 'pi pi-file-plus',
+                                command: () => props.onCreate({ workspace: system.loginUser.workspaceKey, path: '', extension: '.report' }) },
+                            { label: system.lang === 'ja' ? '新規レイアウト' : 'New layout', icon: 'pi pi-objects-column',
+                                command: () => props.onLayout({ workspace: system.loginUser.workspaceKey, path: '', create: true, canWrite: true }) },
+                            { label: ui.newJson, icon: 'pi pi-code',
+                                command: () => props.onCreate({ workspace: system.loginUser.workspaceKey, path: '', extension: '.json' }) },
+                        ]} />
+                    </>}
+                    <button className={styles.iconBtn} {...tip(ui.refresh)} aria-label={ui.refresh} onClick={handleRefresh}>
+                        <i className={loadingCount > 0 ? 'pi pi-spin pi-spinner' : 'pi pi-refresh'} aria-hidden />
                     </button>
                 </span>
             </div>
-            <div className={styles.tree}>
+            <div className={styles.tree} aria-busy={loadingCount > 0}>
                 {ownKey !== '' && renderOwnRoot()}
                 {sharedIn.length > 0 && (
                     <>
@@ -802,8 +856,8 @@ export default function WorkspacePanel(props: Props) {
                 style={{ width: 'auto', maxWidth: '90vw' }}
             >
                 {filePreview !== null && filePreview.category === 'image' && (
-                    <img src={filePreview.url} alt={filePreview.fileName}
-                         className={styles.previewImage} />
+                    <Image src={filePreview.url} alt={filePreview.fileName}
+                           imageClassName={styles.previewImage} />
                 )}
                 {filePreview !== null && filePreview.category === 'video' && (
                     <video src={filePreview.url} controls
@@ -821,7 +875,6 @@ export default function WorkspacePanel(props: Props) {
                 path={shareTargetPath ?? ''}
             />
 
-            {loadingCount > 0 && <Progress />}
             {hover !== null && <WsTooltip label={hover.label} anchorRect={hover.rect} />}
         </div>
     )

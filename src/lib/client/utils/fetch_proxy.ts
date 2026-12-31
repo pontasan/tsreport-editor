@@ -1,6 +1,6 @@
 import { AuthenticationException } from '@/lib/common/exception/authentication_exception'
 import { BusinessException } from '@/lib/common/exception/business_exception'
-import { ConsistencyException } from '@/lib/common/exception/consistency_exception'
+import { ConsistencyException, FileAlreadyExistsException } from '@/lib/common/exception/consistency_exception'
 import { ErrorInfo } from '@/lib/common/exception/error_info'
 import { ForbiddenException } from '@/lib/common/exception/forbidden_exception'
 import { GatewayTimeoutException } from '@/lib/common/exception/gateway_timeout_exception'
@@ -74,16 +74,17 @@ export async function fetchProxy(
         // Bad Request
         const errorInfo: ErrorInfo = await result.json()
         throw new BusinessException(errorInfo.message)
-    } else if (result.status === 401) {
-        // Unauthorized
-        throw new AuthenticationException()
-    } else if (result.status === 403) {
-        // Forbidden
-        throw new ForbiddenException()
     } else if (result.status === 409) {
-        // Conflict
+        if (result.headers.get('X-Conflict-Reason') === 'file-exists') throw new FileAlreadyExistsException()
         throw new ConsistencyException()
-    } else if (result.status === 504) {
+    }
+    return throwHttpError(result.status)
+}
+
+export function throwHttpError(status: number): never {
+    if (status === 401) throw new AuthenticationException()
+    if (status === 403) throw new ForbiddenException()
+    if (status === 504) {
         // Gateway Timeout
         throw new GatewayTimeoutException()
     }

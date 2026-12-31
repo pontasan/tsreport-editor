@@ -2,10 +2,8 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { closeSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { PdfImporter, type FontMap, type ImportedPage } from 'tsreport-core'
-import { createDefaultTemplate, type BandType, type TemplateElement } from '../../../app/[lang]/editor/reducer'
+import { reportModel, saveReportDocument, PdfImporter, type FontMap, type ImportedPage } from 'tsreport-core'
 import { BusinessException } from '@/lib/common/exception/business_exception'
-import { stringifyTemplateJson } from '@/lib/common/utils/template_json'
 import { DEFAULT_FONT_ID, ensureFont, listAccountFontIds } from './font_resolver'
 import type { PdfReply, PdfWork } from './pdf_jobs'
 import {
@@ -66,8 +64,7 @@ function convertPage(imported: ImportedPage, index: number): Record<string, unkn
     const elements = rewriteImportedImageSources(conversion.elements, sources)
     const pageSettings = createPdfImportPageSettings(imported.width, imported.height)
     if (job.allPages) {
-        const template = createDefaultTemplate()
-        template.name = 'page-' + String(index + 1).padStart(6, '0')
+        const template = reportModel.createDefaultTemplate('page-' + String(index + 1).padStart(6, '0'))
         template.pageSettings = pageSettings
         for (const band of template.bands) {
             band.enabled = band.type === 'detail'
@@ -76,7 +73,7 @@ function convertPage(imported: ImportedPage, index: number): Record<string, unkn
                 band.elements = elements
             }
         }
-        save(join(output, template.name + '.report'), stringifyTemplateJson(template))
+        save(join(output, template.name + '.report'), saveReportDocument(template))
         return {}
     }
     if (job.bandRegions !== undefined) return { pageSettings, fonts, nextElementIdCounter: conversion.nextElementIdCounter, bands: splitImportedElements(elements, job.bandRegions) }
@@ -85,7 +82,7 @@ function convertPage(imported: ImportedPage, index: number): Record<string, unkn
 
 // Validates the bandRegions argument and splits the imported elements with
 // the editor's area-score band assignment (band heights fitted to content).
-function splitImportedElements(elements: TemplateElement[], bandRegionsValue: unknown): { type: BandType, height: number, elements: TemplateElement[] }[] {
+function splitImportedElements(elements: reportModel.TemplateElement[], bandRegionsValue: unknown): { type: reportModel.BandType, height: number, elements: reportModel.TemplateElement[] }[] {
     if (!Array.isArray(bandRegionsValue) || bandRegionsValue.length === 0) {
         throw new BusinessException('bandRegions は 1 件以上の配列で指定してください')
     }
@@ -97,7 +94,7 @@ function splitImportedElements(elements: TemplateElement[], bandRegionsValue: un
             || typeof entry.height !== 'number' || !(entry.height > 0)) {
             throw new BusinessException('bandRegions の要素は { type: バンド種別, height: 正の数 } で指定してください')
         }
-        regions.push({ type: entry.type as BandType, top, height: entry.height })
+        regions.push({ type: entry.type as reportModel.BandType, top, height: entry.height })
         top += entry.height
     }
     return splitElementsIntoBandRegions(elements, regions).map(function (content) {

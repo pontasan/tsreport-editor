@@ -5,6 +5,8 @@ import {
     type ExpressionAstNode,
 } from 'tsreport-core'
 
+export { isOutputBand } from 'tsreport-core'
+
 export type StaticStringExpressionResolution =
     | { ok: true, value: string }
     | { ok: false, message: string }

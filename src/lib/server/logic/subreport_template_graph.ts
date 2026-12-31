@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { resolveStaticStringExpression } from '@/lib/common/report/subreport_reference'
+import { isOutputBand, resolveStaticStringExpression } from '@/lib/common/report/subreport_reference'
 import { dirnamePosix, normalizeWorkspacePath, resolveWorkspacePath } from '@/lib/common/utils/workspace_path'
 import { parseTemplateJson } from '@/lib/common/utils/template_json'
 import { workspacesDir } from '@/lib/server/logic/workspace_paths'
@@ -71,7 +71,7 @@ function collectTemplateSubreportExpressions(template: ReportTemplateLike): stri
     const result: string[] = []
     const bands = getTemplateBands(template)
     for (let i = 0; i < bands.length; i++) {
-        collectSubreportExpressionsFromElements(getBandElements(bands[i]), result)
+        if (isOutputBand(bands[i])) collectSubreportExpressionsFromElements(getBandElements(bands[i]), result)
     }
     return result
 }
@@ -220,7 +220,9 @@ export async function resolveSubreportTemplateGraph(
 
     const templates: Array<{ path: string, template: ReportTemplateLike }> = []
     loadedTemplates.forEach(function (template, path) {
-        templates.push({ path, template })
+        const content = { ...template }
+        delete content.underlay
+        templates.push({ path, template: content })
     })
     return { valid: true, templates }
 }

@@ -164,6 +164,6 @@ export const config = {
     // runtime: 'nodejs',
     matcher: [
         // The streaming upload verifies CSRF in its handler to avoid cloning the body.
-        '/((?!_next|api/pdf-upload$).*)'
+        '/((?!_next|api/pdf-upload$|api/layout-upload$).*)'
     ]
 }

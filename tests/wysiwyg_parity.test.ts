@@ -23,7 +23,7 @@ import {
     type RenderRect,
     type RenderText,
 } from 'tsreport-core'
-import { buildRenderNodes, prepareBandRender } from '../src/app/[lang]/editor/element_renderer'
+import { buildRenderNodes, designTextDoesNotFit, prepareBandRender } from '../src/app/[lang]/editor/element_renderer'
 import { convertEditorTemplateToCore } from '../src/app/[lang]/editor/template_converter'
 import { createDefaultElement, createDefaultTemplate, defaultState, normalizeTemplate, reducer, type TemplateElement } from '../src/app/[lang]/editor/reducer'
 import type { FontResource } from '../src/app/[lang]/editor/font_loader'
@@ -242,6 +242,21 @@ function makeTextElement(kind: 'staticText' | 'textField', text: string): Templa
 // ─── Tests ───
 
 describe('WYSIWYG parity: editor 単要素プレビュー vs core 出力', () => {
+    it.each(['staticText', 'textField'] as const)('detects an empty first line after a font change for %s', kind => {
+        const el = makeTextElement(kind, 'Morning')
+        el.height = 24
+        for (const bold of [false, true]) {
+            el.style.bold = bold
+            el.style.fontSize = 16
+            expect(designTextDoesNotFit(el, fontRegistry.get(FONT_ID)!)).toBe(false)
+            el.style.fontSize = 20
+            expect(designTextDoesNotFit(el, fontRegistry.get(FONT_ID)!)).toBe(true)
+            el.height = 40
+            expect(designTextDoesNotFit(el, fontRegistry.get(FONT_ID)!)).toBe(false)
+            el.height = 24
+        }
+    })
+
     // Verify basic staticText renders with identical text, position, size, and color in both paths
     it('staticText: テキスト内容・座標・サイズ・色が一致する', () => {
         const el = makeTextElement('staticText', 'こんにちは World')

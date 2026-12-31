@@ -12,7 +12,7 @@ import { FolderShare } from '@/lib/server/entity/FolderShare'
 import { UserAccount } from '@/lib/server/entity/user_account'
 import { PasswordHash } from '@/lib/server/logic/password_hash'
 import { ReportApiLogic } from '@/lib/server/logic/report_api_logic'
-import { workspacesDir } from '@/lib/server/logic/workspace_paths'
+import { proofsDir, workspacesDir } from '@/lib/server/logic/workspace_paths'
 import { DbUtils } from '@/lib/server/utils/db_utils'
 import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
@@ -81,48 +81,40 @@ export namespace SystemInitLogic {
         })
     }
 
-    // Administrator-only factory reset: wipes every DB table, the workspaces
-    // directory and the print output directory, then rebuilds the initial
-    // environment with the same seed routine as the first boot.
-    // Only the workspaces/output directories are touched (fonts, certificates
-    // and the NFS mount itself are left alone), and dotfiles such as
-    // .gitignore inside those directories are preserved.
+    // Preserve mount points and dotfiles while resetting account-owned content.
     export async function factoryReset(context: SystemInitContext): Promise<void> {
         const workDir = join(RESET_WORK_ROOT, randomUUID())
         await mkdir(workDir, { recursive: true })
         try {
-            const workspacesBackup = join(workDir, 'workspaces')
-            await execFileAsync('cp', ['-a', context.workspacesRoot, workspacesBackup])
-            const hasOutputDir = existsSync(context.outputRoot)
-            const outputBackup = join(workDir, 'output')
-            if (hasOutputDir) {
-                await execFileAsync('cp', ['-a', context.outputRoot, outputBackup])
-            }
-
-            try {
-                await DbUtils.transaction(async function (client) {
-                    await client.query(SQL`SELECT pg_advisory_lock(${INIT_ADVISORY_LOCK_KEY})`)
-                    try {
-                        await truncateAllTables(client)
-                        await removeEntriesKeepingDotfiles(context.workspacesRoot)
-                        if (hasOutputDir) {
-                            await removeEntriesKeepingDotfiles(context.outputRoot)
-                        }
-                        await seedInitialData(client, context)
-                        await markInitialized(client)
-                    } finally {
-                        await client.query(SQL`SELECT pg_advisory_unlock(${INIT_ADVISORY_LOCK_KEY})`)
+            await DbUtils.transaction(async function (client) {
+                await client.query('BEGIN')
+                const backups = new Map<string, string>()
+                let clearing = false
+                try {
+                    await client.query(SQL`SELECT pg_advisory_xact_lock(${INIT_ADVISORY_LOCK_KEY})`)
+                    for (const root of [context.workspacesRoot, proofsDir(context.workspacesRoot), context.outputRoot]) {
+                        if (root !== context.workspacesRoot && !existsSync(root)) continue
+                        const backup = join(workDir, String(backups.size))
+                        await execFileAsync('cp', ['-a', root, backup])
+                        backups.set(root, backup)
                     }
-                })
-            } catch (e) {
-                await removeEntriesKeepingDotfiles(context.workspacesRoot)
-                await execFileAsync('cp', ['-a', workspacesBackup + '/.', context.workspacesRoot])
-                if (hasOutputDir) {
-                    await removeEntriesKeepingDotfiles(context.outputRoot)
-                    await execFileAsync('cp', ['-a', outputBackup + '/.', context.outputRoot])
+                    await truncateAllTables(client)
+                    clearing = true
+                    for (const root of backups.keys()) await removeEntriesKeepingDotfiles(root)
+                    await seedInitialData(client, context)
+                    await markInitialized(client)
+                    await client.query('COMMIT')
+                } catch (e) {
+                    if (clearing) {
+                        for (const [root, backup] of backups) {
+                            await removeEntriesKeepingDotfiles(root)
+                            await execFileAsync('cp', ['-a', backup + '/.', root])
+                        }
+                    }
+                    await client.query('ROLLBACK')
+                    throw e
                 }
-                throw e
-            }
+            })
         } finally {
             await rm(workDir, { recursive: true, force: true })
         }

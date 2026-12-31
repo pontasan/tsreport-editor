@@ -24,7 +24,7 @@ export function buildMcpDbHooks(access: McpAccess, credentials: McpLogic.McpCred
     const account = access.user !== null ? access.user.userId : ''
     return {
         runPdf: async function (run) {
-            return DbUtils.transaction(client => withPdfSlot(client, signal, run))
+            return withPdfSlot(DbUtils.transaction, signal, run)
         },
         refreshPdfAccess: async function () {
             const current = await DbUtils.transaction(client => McpLogic.checkMcpAccess(client, credentials))

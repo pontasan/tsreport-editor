@@ -1,14 +1,9 @@
-// Complete editor-template format reference served by the MCP tool
-// "get_template_schema". The single source of truth for the format is the
-// editor type model (app/[lang]/editor/reducer.ts); keep this file in sync
-// with it. Everything an AI needs to author a template without guessing
-// property names lives here.
-
+// Authoring guidance for the shared ReportDocument schema in tsreport-core.
 const SHAPE_STROKE = "string — color (default '#000000'). Set stroke to '' for no stroke, even at zero width."
 
 export const TEMPLATE_SCHEMA = {
     overview: {
-        description: 'A report template is a JSON object (editor template format). '
+        description: 'A report template is a JSON object (ReportDocument). '
             + 'save_template / validate_template / render_report / layout_report all take this format. '
             + 'normalizeTemplate fills every omitted property with its default, so you only need to '
             + 'specify the properties that differ from the defaults shown here. '
@@ -49,6 +44,7 @@ export const TEMPLATE_SCHEMA = {
     },
 
     template: {
+        reportVersion: 'Optional 1. Unversioned documents are also readable.',
         name: 'string — report name',
         layoutMode: "optional 'flow' — opt into flow pagination across paragraphs, tables, and nested subreports (omit for standard band layout)",
         reflow: 'optional { maxPasses?: number } — when layoutMode is "flow", resolves {{pages}} and {{page:anchorName}} in flow paragraphs up to maxPasses iterations',

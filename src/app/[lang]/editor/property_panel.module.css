@@ -17,6 +17,17 @@
     border-bottom: 1px solid #eeeeee;
 }
 
+.fitNotice {
+    display: flex;
+    gap: .4rem;
+    padding: .375rem .5rem;
+    color: #804700;
+    background: #fff3da;
+    font-size: .75rem;
+    line-height: 1.45;
+    border-radius: .25rem;
+}
+
 .sectionHeader {
     font-size: 0.75rem;
     font-weight: 600;
@@ -34,6 +45,12 @@
 
 .field {
     margin-bottom: 0.375rem;
+}
+
+.expressionHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
 }
 
 .label {
@@ -162,13 +179,21 @@
     color: #495057;
 }
 
-.toggleButton:hover {
+.toggleButton:not(.toggleActive):hover {
     background-color: #e9ecef;
 }
-
-.toggleActive {
-    background-color: #d0e1ff;
-    border-color: #6c9bef;
+.toggleButton:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+.toggleButton:focus-visible {
+    outline: 1px dashed #343a40;
+    outline-offset: 1px;
+}
+.toggleButton.toggleActive {
+    background-color: #166ac5;
+    border-color: #166ac5;
+    color: #fff;
 }
 
 /* Expand/collapse header. */

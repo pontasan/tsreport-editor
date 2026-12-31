@@ -1,20 +1,16 @@
 'use client'
 
 import { undo as cmUndo, redo as cmRedo } from '@codemirror/commands'
-import { json, jsonParseLinter } from '@codemirror/lang-json'
-import { linter } from '@codemirror/lint'
 import { EditorState } from '@codemirror/state'
-import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView } from '@codemirror/view'
-import { basicSetup } from 'codemirror'
 import { Button } from 'primereact/button'
 import { Dialog } from 'primereact/dialog'
 import { Dropdown } from 'primereact/dropdown'
 import { InputText } from 'primereact/inputtext'
 import { Toast } from 'primereact/toast'
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import type { DataSource, Font } from 'tsreport-core'
-import { validateExpressionSource } from 'tsreport-core'
+import { openReportDocument, saveReportDocument, validateExpressionSource } from 'tsreport-core'
 import { SystemAction } from '@/lib/client/components/system/action'
 import { useSystem } from '@/lib/client/components/system/hooks'
 import { EDITOR_INSTANCE_ID } from '@/lib/client/utils/fetch_proxy'
@@ -27,7 +23,7 @@ import {
     DEFAULT_FONT_ID,
     MATH_FONT_ID,
 } from '@/lib/common/font_ids'
-import { Action, type JsonFileInfo, type TemplateTagInfo } from './action'
+import { Action, type LayoutFile, type LayoutRequest, type JsonFileInfo, type TemplateTagInfo } from './action'
 import ApiClientDialog from './api_client_dialog'
 import PrintHistoryDialog from './print_history_dialog'
 import FontManagementDialog from './font_management_dialog'
@@ -39,30 +35,42 @@ import { evictFont, FontEntry, FontResource, loadFont } from './font_loader'
 import styles from './form.module.css'
 import ExportDataDialog from './export_data_dialog'
 import ImportDataDialog from './import_data_dialog'
-import JsonEditor from './json_editor'
-import JsonTreePanel from './json_tree_panel'
+import { formatJson, formatJsonView } from './json_format'
+import JsonEditor, { createJsonEditorExtensions } from './json_editor'
+import JsonTreePanel, { useJsonDocument } from './json_tree_panel'
 import LayerPanel from './layer_panel'
 import PasswordChangeDialog from './password_change_dialog'
 import McpSettingsDialog from './mcp_settings_dialog'
 import PdfImportDialog from './pdf_import_dialog'
+import { amountSource } from './amount_source'
+import { patternBinding, patternTemplateName, type PatternEdit } from './composition_pattern'
+import { MAX_UPLOAD_BYTES } from '@/lib/common/workspace_limits'
+import { BusinessException } from '@/lib/common/exception/business_exception'
+import { UnderlayTools } from './layout_paper'
+import UnderlayDialog, { type PdfSelection } from './layout_underlay_dialog'
+import { PatternSource } from './composition_canvas'
+import type { LayoutFileChange } from './layout_data_files'
+import CompositionEditor from './composition_editor'
 import type { PdfEmbeddedFontSource } from './pdf_import_embedded_font'
 import ImageSliceDialog, { type ImageSliceTarget } from './image_slice_dialog'
 import { uploadPendingSliceImages } from './pending_slice_images'
 import { isModalDialogOpen } from './modal_state'
+import DiscardDialog, { useLayoutSwitch } from './discard_dialog'
 import PreviewModal from './preview_modal'
 import PropertyPanel from './property_panel'
-import type { ActionType, TemplateElement } from './reducer'
-import { computeElementIdCounter, createDefaultTemplate, defaultState, findElementInTree, getBandDisplayLabel, normalizeTemplate, reducerWithHistory, type ReportTemplate, type State } from './reducer'
-import type { OpenReportTemplate } from './subreport_support'
-import { dirnamePosix } from '@/lib/common/utils/workspace_path'
-import Toolbar from './toolbar'
+import type { ActionType, TemplateElement, ToolType } from './reducer'
+import { computeElementIdCounter, createDefaultTemplate, defaultState, findElementInTree, getBandDisplayLabel, getSelectedElement, normalizeTemplate, reducerWithHistory, type ReportTemplate, type State } from './reducer'
+import { resolveReportDependencies, subreportExpressions, type OpenReportTemplate } from './subreport_support'
+import { dirnamePosix, documentStem } from '@/lib/common/utils/workspace_path'
+import Toolbar, { type LayoutControls } from './toolbar'
 import UserManagementDialog from './user_management_dialog'
-import WorkspacePanel from './workspace_panel'
+import panel from './property_panel.module.css'
+import { jsonBindingIssue } from './json_binding'
+import WorkspacePanel, { type FileCreation, type FilePicker } from './workspace_panel'
+import { FileNameInput, WorkspaceFileDialog, type WorkspaceBrowser } from './new_layout_dialog'
 import { getLocalizedBandDisplayLabel } from './localized_editor_labels'
-import { createBuiltinFontRegistry, reconcileLegacyBuiltinAliases } from './font_registry'
+import { FONT_URL, MATH_FONT_URL, createBuiltinFontRegistry, reconcileLegacyBuiltinAliases } from './font_registry'
 
-const FONT_URL = '/fonts/NotoSansJP-VariableFont_wght.ttf'
-const MATH_FONT_URL = '/fonts/STIXTwoMath.otf'
 const WORKSPACE_ACTIVITY_WS_PORT = '52007'
 
 function workspaceActivityWebSocketUrl(): string {
@@ -80,18 +88,6 @@ function collectFontFamilies(elements: TemplateElement[], result: Set<string>): 
         result.add(elements[i].mathFontFamily)
         if (elements[i].children.length > 0) {
             collectFontFamilies(elements[i].children, result)
-        }
-    }
-}
-
-function collectSubreportTemplateExpressions(elements: TemplateElement[], result: Set<string>): void {
-    for (let i = 0; i < elements.length; i++) {
-        const element = elements[i]
-        if (element.kind === 'subreport' && element.templateExpression.trim() !== '') {
-            result.add(element.templateExpression)
-        }
-        if (element.children.length > 0) {
-            collectSubreportTemplateExpressions(element.children, result)
         }
     }
 }
@@ -123,6 +119,9 @@ function normalizeDataSource(value: unknown): DataSource | null {
     }
     return dataSource
 }
+
+const layoutTab = Symbol('layout tab')
+const noLinkedReports: OpenReportTemplate[] = []
 
 type TabEntry = {
     id: string
@@ -325,23 +324,38 @@ function skipPastColon(doc: string, keyStart: number, len: number): number {
     return pos
 }
 
-// Common extensions for creating a CodeMirror EditorState
-function createJsonEditorExtensions(onContentChange: (content: string) => void): import('@codemirror/state').Extension[] {
-    return [
-        basicSetup,
-        json(),
-        linter(jsonParseLinter()),
-        oneDark,
-        EditorView.theme({
-            '&': { height: '100%' },
-            '.cm-scroller': { overflow: 'auto' }
-        }),
-        EditorView.updateListener.of(function (update) {
-            if (update.docChanged) {
-                onContentChange(update.state.doc.toString())
-            }
-        })
-    ]
+function validateTemplateExpressions(template: ReportTemplate): string[] {
+    const errors: string[] = []
+    for (let i = 0; i < template.bands.length; i++) {
+        const band = template.bands[i]
+        validateExpression(band.printWhenExpression, getBandDisplayLabel(band) + '.printWhenExpression', errors)
+        validateElementExpressions(band.elements, getBandDisplayLabel(band), errors)
+    }
+    return errors
+}
+
+function validateElementExpressions(elements: TemplateElement[], path: string, errors: string[]): void {
+    for (let i = 0; i < elements.length; i++) {
+        const el = elements[i]
+        const elPath = path + ' > ' + el.id
+        validateExpression(el.expression, elPath + '.expression', errors)
+        validateExpression(el.printWhenExpression, elPath + '.printWhenExpression', errors)
+        validateExpression(el.templateExpression, elPath + '.templateExpression', errors)
+        validateExpression(el.dataSourceExpression, elPath + '.dataSourceExpression', errors)
+        validateExpression(el.sourceExpression, elPath + '.sourceExpression', errors)
+        validateExpression(el.crosstabDataSourceExpression, elPath + '.crosstabDataSourceExpression', errors)
+        if (el.children.length > 0) {
+            validateElementExpressions(el.children, elPath, errors)
+        }
+    }
+}
+
+function validateExpression(value: string, path: string, errors: string[]): void {
+    if (value === '') return
+    const error = validateExpressionSource(value)
+    if (error !== null) {
+        errors.push(path + ': "' + value + '" — ' + error.message)
+    }
 }
 
 export default function Form() {
@@ -365,9 +379,13 @@ export default function Form() {
     // JSON tab state management
     const [jsonTabStates, setJsonTabStates] = useState<Map<string, JsonTabState>>(new Map())
     const [editorStates, setEditorStates] = useState<Map<string, EditorState>>(() => new Map())
+    const layoutSourceChange = useRef<(change?: LayoutFileChange) => void>(null)
+    const savingJson = useRef(new Map<string, Promise<void>>())
+    const [savingJsonIds, setSavingJsonIds] = useState<ReadonlySet<string>>(new Set())
     const jsonViewRef = useRef<EditorView | null>(null)
+    const [jsonTarget, setJsonTarget] = useState<{ tabId: string; row: number }>()
     const [subreportTemplateCache, setSubreportTemplateCache] = useState<Map<string, ReportTemplate>>(new Map())
-    const [closeConfirmTabId, setCloseConfirmTabId] = useState<string | null>(null)
+    const [closeConfirmTabId, setCloseConfirmTabId] = useState<string | typeof layoutTab | null>(null)
     // Signals the workspace panel to reveal + reload a folder (e.g. after a
     // subreport auto-created its report file there). seq forces the effect.
     const [workspaceReveal, setWorkspaceReveal] = useState<{ workspace: string, path: string, seq: number } | null>(null)
@@ -378,7 +396,30 @@ export default function Form() {
     const [mcpTouchedTabs, setMcpTouchedTabs] = useState<Map<string, string>>(new Map())
 
     // Derive the active tab's state
-    const activeState = activeTabId !== null ? tabStates.get(activeTabId) ?? null : null
+    const [pattern, setPattern] = useState<{ edit: PatternEdit; state: State } | null>(null)
+    const reportState = activeTabId !== null ? tabStates.get(activeTabId) ?? null : null
+
+    const activeState = pattern ? pattern.state : reportState
+    const inlineName = pattern ? patternTemplateName(pattern.edit, pattern.state.template.name, sysState.lang === 'ja') : undefined
+    const draggedExpression = useRef<string | null>(null)
+    const patternSource = pattern?.edit.source
+    const patternTemplate = pattern?.state.template
+    const sourceLayer = useMemo(() => patternTemplate && patternSource?.(patternTemplate), [patternSource, patternTemplate])
+
+    function editPattern(edit: PatternEdit, tool: ToolType = 'select') {
+        persistCurrentJsonEditorState()
+        const state = defaultState()
+        state.activeTool = tool
+        state.zoom = layoutView.zoom
+        state.displayUnit = layoutView.displayUnit
+        state.isGridEnabled = layoutView.isGridEnabled
+        state.gridSizePt = layoutView.gridSizePt
+        state.isLayerPanelVisible = layoutView.isLayerPanelVisible
+        state.isPropertyPanelVisible = layoutView.isPropertyPanelVisible
+        state.template = edit.template
+        state.elementIdCounter = computeElementIdCounter(edit.template)
+        setPattern({ edit, state })
+    }
 
     // Active tab entry
     const activeTab = useMemo(function () {
@@ -386,32 +427,31 @@ export default function Form() {
             ? tabs.find(function (t) { return t.id === activeTabId }) ?? null
             : null
     }, [activeTabId, tabs])
-    const activeTabType = activeTab !== null ? activeTab.type : null
+    const reportFile = pattern ? pattern.edit.origin : activeTab?.type === 'report' ? activeTab.file : undefined
+    const activeTabType = pattern ? 'report' : activeTab !== null ? activeTab.type : null
 
     // Active JSON state
     const activeJsonState = activeTabId !== null ? jsonTabStates.get(activeTabId) ?? null : null
-    const openReportTemplates = useMemo(function () {
-        if (activeTab === null || activeTab.type !== 'report') return [] as Array<{ path: string, template: ReportTemplate }>
-        const workspace = activeTab.file.workspace
-        const result: Array<{ path: string, template: ReportTemplate }> = []
-        for (let i = 0; i < tabs.length; i++) {
-            const tab = tabs[i]
-            if (tab.type !== 'report' || tab.file.workspace !== workspace) continue
-            if (tab.id === activeTab.id) continue
+    const otherReports = useCallback(function (file: TabEntry['file']): OpenReportTemplate[] {
+        const result: OpenReportTemplate[] = []
+        for (const tab of tabs) {
+            if (tab.type !== 'report' || tab.file.workspace !== file.workspace || tab.file.path === file.path) continue
             const state = tabStates.get(tab.id)
-            if (state === undefined) continue
-            result.push({ path: tab.file.path, template: state.template })
+            if (state) result.push({ path: tab.file.path, template: state.template })
         }
         return result
-    }, [activeTab, tabs, tabStates])
+    }, [tabs, tabStates])
+    const openReportTemplates = useMemo(function () {
+        return reportFile ? otherReports(reportFile) : []
+    }, [reportFile, otherReports])
     const availableReportTemplates = useMemo(function () {
-        if (activeTab === null || activeTab.type !== 'report') return [] as OpenReportTemplate[]
-        const workspace = activeTab.file.workspace
+        if (!reportFile) return [] as OpenReportTemplate[]
+        const workspace = reportFile.workspace
         const result = new Map<string, ReportTemplate>()
         subreportTemplateCache.forEach(function (template, key) {
             if (!key.startsWith(workspace + '/')) return
             const path = key.substring(workspace.length + 1)
-            if (path !== activeTab.file.path) {
+            if (path !== reportFile.path) {
                 result.set(path, template)
             }
         })
@@ -421,15 +461,11 @@ export default function Form() {
         return Array.from(result.entries()).map(function (entry) {
             return { path: entry[0], template: entry[1] }
         })
-    }, [activeTab, openReportTemplates, subreportTemplateCache])
+    }, [reportFile, openReportTemplates, subreportTemplateCache])
     const subreportTemplateExpressions = useMemo(function () {
-        if (activeTab === null || activeTab.type !== 'report' || activeState === null) return [] as string[]
-        const result = new Set<string>()
-        for (let i = 0; i < activeState.template.bands.length; i++) {
-            collectSubreportTemplateExpressions(activeState.template.bands[i].elements, result)
-        }
-        return Array.from(result)
-    }, [activeTab, activeState])
+        if (!reportFile || activeState === null) return [] as string[]
+        return subreportExpressions(activeState.template)
+    }, [reportFile, activeState])
     const subreportTemplateSignature = useMemo(function () {
         return subreportTemplateExpressions.join('\u0000')
     }, [subreportTemplateExpressions])
@@ -446,15 +482,15 @@ export default function Form() {
         })
     }
 
-    useEffect(function () {
-        if (activeTab === null || activeTab.type !== 'report' || activeState === null) return
+    const resolveLinkedTemplates = useEffectEvent(function () {
+        if (!reportFile || activeState === null) return
         if (subreportTemplateExpressions.length === 0) return
 
         let cancelled = false
         Promise.all(subreportTemplateExpressions.map(function (templateExpression) {
             return Action.resolveSubreportTemplates(
-                activeTab.file.workspace,
-                activeTab.file.path,
+                reportFile.workspace,
+                reportFile.path,
                 activeState.template,
                 templateExpression,
                 openReportTemplates,
@@ -468,13 +504,14 @@ export default function Form() {
                     resolvedTemplates.push(results[i].templates[j])
                 }
             }
-            cacheSubreportTemplates(activeTab.file.workspace, resolvedTemplates)
+            cacheSubreportTemplates(reportFile.workspace, resolvedTemplates)
         })
 
         return function () {
             cancelled = true
         }
-    }, [activeTab, activeState?.template.name, openReportTemplates, subreportTemplateSignature])
+    })
+    useEffect(() => resolveLinkedTemplates(), [reportFile, activeState?.template.name, openReportTemplates, subreportTemplateSignature])
 
     // Custom dispatch (applies reducerWithHistory to the active tab's State)
     const activeTabIdRef = useRef(activeTabId)
@@ -550,6 +587,19 @@ export default function Form() {
     }
 
     function dispatch(action: ActionType) {
+        if (pattern) {
+            // A newly drawn field has no expression until the user binds a data column.
+            if ((action.type === 'ADD_ELEMENT' || action.type === 'ADD_ELEMENT_TO_PARENT') &&
+                action.payload.element.kind === 'textField' && !action.payload.element.expression) {
+                const element = { ...action.payload.element, blankWhenNull: true }
+                const addition = { ...action }
+                addition.payload = { ...action.payload, element }
+                action = addition
+            }
+            setPattern(current => current?.edit === pattern.edit
+                ? { ...current, state: reducerWithHistory(current.state, action) } : current)
+            return
+        }
         const tabId = activeTabIdRef.current
         if (tabId === null) return
         setTabStates(function (prev) {
@@ -578,7 +628,7 @@ export default function Form() {
         }
 
         const newState = defaultState()
-        newState.template = normalizeTemplate(template)
+        newState.template = template
         newState.elementIdCounter = computeElementIdCounter(newState.template)
         const entry: TabEntry = { id: tabId, type: 'report', file: { workspace: workspace, path: filePath }, label: fileName }
 
@@ -611,6 +661,7 @@ export default function Form() {
             }
         }
 
+        content = formatJson(content)
         const jsonState: JsonTabState = { originalContent: content, content: content }
         const entry: TabEntry = { id: tabId, type: 'json', file: { workspace: workspace, path: filePath }, label: fileName }
 
@@ -618,7 +669,7 @@ export default function Form() {
         const editorState = EditorState.create({
             doc: content,
             extensions: createJsonEditorExtensions(function (newContent: string) {
-                handleJsonContentChange(tabId, newContent)
+                handleJsonContentChange(newContent)
             })
         })
         setEditorStates(function (prev) { return new Map(prev).set(tabId, editorState) })
@@ -681,17 +732,36 @@ export default function Form() {
         }
     }
 
+    function clickTab(event: ReactMouseEvent<HTMLDivElement>) {
+        switchTab(event.currentTarget.dataset.tabId!)
+    }
+
     function switchTab(tabId: string) {
+        openWorkspaceTab()
         activateTab(tabId)
     }
 
     // Callback invoked when the JSON editor view is created
     function handleJsonViewCreated(view: EditorView) {
         jsonViewRef.current = view
+        if (!jsonTarget || jsonTarget.tabId !== activeTabId) return
+        setJsonTarget(undefined)
+        const doc = view.state.doc.toString()
+        const root = doc[skipWhitespace(doc, 0, doc.length)] === '[' ? '$/' : '$/rows/'
+        const from = findJsonPathOffset(doc, root + jsonTarget.row)
+        if (from < 0) return
+        const to = skipValue(doc, from, doc.length)
+        if (to < 0) return
+        view.dispatch({
+            selection: { anchor: to, head: from },
+            effects: EditorView.scrollIntoView(from, { y: 'center' })
+        })
+        view.focus()
     }
 
     // Handler for JSON editor content changes
-    function handleJsonContentChange(tabId: string, content: string) {
+    function handleJsonContentChange(content: string) {
+        const tabId = activeTabIdRef.current!
         setJsonTabStates(function (prev) {
             const current = prev.get(tabId)
             if (current === undefined) return prev
@@ -702,8 +772,10 @@ export default function Form() {
     }
 
     // Open a JSON file
-    function handleOpenJson(workspace: string, filePath: string) {
+    function handleOpenJson(workspace: string, filePath: string, row?: number) {
+        openWorkspaceTab()
         const tabId = makeTabId(workspace, filePath)
+        setJsonTarget(row === undefined ? undefined : { tabId, row })
         const currentTabs = tabsRef.current
         for (let i = 0; i < currentTabs.length; i++) {
             if (currentTabs[i].id === tabId) {
@@ -716,8 +788,27 @@ export default function Form() {
         })
     }
 
+    function validDesign(state: State) {
+        const errors = validateTemplateExpressions(state.template)
+        if (!errors.length) return true
+        toastRef.current!.show({ severity: 'error', summary: ui.expressionSyntaxError, detail: errors.join('\n'), sticky: true })
+        return false
+    }
+
+    function finishDesign() {
+        if (!pattern || !validDesign(pattern.state)) return false
+        const { zoom, displayUnit, isGridEnabled, gridSizePt, isLayerPanelVisible, isPropertyPanelVisible } = pattern.state
+        setLayoutView(view => ({ ...view, zoom, displayUnit, isGridEnabled, gridSizePt, isLayerPanelVisible, isPropertyPanelVisible }))
+        setPattern(null)
+        return true
+    }
+
     // Save handler
     function handleSave() {
+        if (pattern) {
+            if (validDesign(pattern.state)) saveLayout.current?.click()
+            return
+        }
         if (activeTab === null || activeTabId === null) return
         if (activeTab.type === 'report') {
             const state = tabStates.get(activeTabId)
@@ -765,24 +856,38 @@ export default function Form() {
             const ws = activeTab.file.workspace
             const jsonState = jsonTabStates.get(activeTabId)
             if (jsonState === undefined) return
-            captureCurrentJsonEditorState()
             let contentToSave = jsonState.content
             if (jsonViewRef.current !== null && activeTabIdRef.current === activeTabId) {
+                formatJsonView(jsonViewRef.current)
                 const liveState = jsonViewRef.current.state
                 const currentActiveTabId = activeTabId
                 setEditorStates(function (prev) { return new Map(prev).set(currentActiveTabId, liveState) })
                 contentToSave = liveState.doc.toString()
-            }
-            Action.saveJsonFile(ws, activeTab.file.path, contentToSave).then(function () {
+            } else contentToSave = formatJson(contentToSave)
+            const id = activeTabId
+            const path = activeTab.file.path
+            const writes = savingJson.current
+            const previous = writes.get(id)
+            async function persist() {
+                if (previous) await previous
+                await Action.saveJsonFile(ws, path, contentToSave)
                 Action.getJsonFiles(ws).then(function (files) { updateJsonFiles(ws, files) })
                 setJsonTabStates(function (prev) {
-                    const current = prev.get(activeTabId!)
-                    if (current === undefined) return prev
-                    const next = new Map(prev)
-                    next.set(activeTabId!, { originalContent: contentToSave, content: contentToSave })
-                    return next
+                    const current = prev.get(id)
+                    if (!current) return prev
+                    return new Map(prev).set(id, { originalContent: contentToSave, content: current.content })
                 })
+                layoutSourceChange.current?.({ workspace: ws, path })
+            }
+            const write = persist().finally(() => {
+                if (writes.get(id) === write) {
+                    writes.delete(id)
+                    setSavingJsonIds(new Set(writes.keys()))
+                }
             })
+            writes.set(id, write)
+            setSavingJsonIds(new Set(writes.keys()))
+            return write
         }
     }
 
@@ -833,6 +938,75 @@ export default function Form() {
     const [isOAuthDialogOpen, setIsOAuthDialogOpen] = useState(false)
     const [isExportDataDialogOpen, setIsExportDataDialogOpen] = useState(false)
     const [isImportDataDialogOpen, setIsImportDataDialogOpen] = useState(false)
+    const [compositionOpen, setCompositionOpen] = useState(false)
+    const [layoutTools, setLayoutTools] = useState<HTMLDivElement | null>(null)
+    const [layoutPanel, setLayoutPanel] = useState<HTMLDivElement | null>(null)
+    const [layoutStatus, setLayoutStatus] = useState<HTMLDivElement | null>(null)
+    const saveLayout = useRef<HTMLButtonElement | null>(null)
+    const [workspaceTab, setWorkspaceTab] = useState(false)
+    const [layoutDirty, setLayoutDirty] = useState(false)
+    const layoutActive = compositionOpen && !workspaceTab && !pattern
+    const [layoutView, setLayoutView] = useState(defaultState)
+    // Keep the fitted paper scale across layout and inline report editing.
+    const [layoutFit, setLayoutFit] = useState<number>()
+    const layoutState = pattern?.state ?? layoutView
+    const layoutDisplay = layoutFit === undefined ? layoutState : { ...layoutState, zoom: layoutFit }
+    const [layoutFile, setLayoutFile] = useState<LayoutFile>()
+    const [localLayoutName, setLocalLayoutName] = useState('')
+    const [layoutRequest, requestLayout] = useState<LayoutRequest>()
+    const [layoutBusy, setLayoutBusy] = useState(false)
+    const [picker, setPicker] = useState<{
+        bind(value: string, path: string, create: (() => Promise<void>) | undefined, workspace: string): void
+        prepare?: 'bind' | 'stage'
+        create?: boolean
+        name: string
+        content: string
+        attempted?: boolean
+        fileIssue?: string
+        folder: { workspace: string; path: string }
+        selected?: { workspace: string; path: string }
+        loading?: boolean
+    }>()
+    if (picker && !layoutActive) setPicker(undefined)
+    const layoutSwitch = useLayoutSwitch(layoutDirty)
+    function workspaceLayout(request: LayoutRequest) {
+        if (layoutBusy) return
+        if (!request.create && layoutFile?.workspace === request.workspace && layoutFile.path === request.path) {
+            showComposition()
+            return
+        }
+        function start() {
+            requestLayout(request)
+            showComposition()
+        }
+        if (request.create) start()
+        else layoutSwitch.request(start)
+    }
+    const [lastReport, setLastReport] = useState<string>()
+    const [lastJson, setLastJson] = useState<string>()
+    if (activeTab?.type === 'report' && lastReport !== activeTab.id) setLastReport(activeTab.id)
+    if (activeTab?.type === 'json' && lastJson !== activeTab.id) setLastJson(activeTab.id)
+    const reportTab = activeTab?.type === 'report' ? activeTab : tabs.find(t => t.id === lastReport)
+    const jsonTab = activeTab?.type === 'json' ? activeTab : tabs.find(t => t.id === lastJson)
+    const layoutJson = jsonTab && jsonTabStates.get(jsonTab.id)
+    const layoutActiveRef = useRef(false)
+    function showComposition() {
+        if (!layoutActive) persistCurrentJsonEditorState()
+        setWorkspaceTab(false)
+        setCompositionOpen(true)
+    }
+    function closeComposition() {
+        setLayoutFile(undefined)
+        setLocalLayoutName('')
+        requestLayout(undefined)
+        setLayoutBusy(false)
+        setLayoutDirty(false)
+        setWorkspaceTab(false)
+        setCompositionOpen(false)
+    }
+    function openWorkspaceTab() {
+        if (compositionOpen && !pattern) setWorkspaceTab(true)
+    }
     const [isPdfImportDialogOpen, setIsPdfImportDialogOpen] = useState(false)
     const [imageSliceTarget, setImageSliceTarget] = useState<ImageSliceTarget | null>(null)
     const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false)
@@ -858,39 +1032,37 @@ export default function Form() {
     }
 
     function resetReportTabToTemplate(tabId: string, template: ReportTemplate, version: TemplateVersionSelection): void {
-        const normalizedTemplate = normalizeTemplate(template)
         setTabStates(function (prev) {
             const current = prev.get(tabId)
             if (current === undefined) return prev
             const next = new Map(prev)
             next.set(tabId, {
                 ...current,
-                template: normalizedTemplate,
+                template,
                 selectedElementIds: [],
                 selectedBandId: null,
                 editingElementId: null,
-                elementIdCounter: computeElementIdCounter(normalizedTemplate),
+                elementIdCounter: computeElementIdCounter(template),
                 history: { ...current.history, past: [], future: [], baseSnapshot: null, textInputActive: false }
             })
             return next
         })
-        setSavedTemplates(function (prev) { return new Map(prev).set(tabId, normalizedTemplate) })
+        setSavedTemplates(function (prev) { return new Map(prev).set(tabId, template) })
         setTemplateVersionSelections(function (prev) { return new Map(prev).set(tabId, version) })
     }
 
     function applyReportDraftToTab(tabId: string, template: ReportTemplate): void {
-        const normalizedTemplate = normalizeTemplate(template)
         setTabStates(function (prev) {
             const current = prev.get(tabId)
             if (current === undefined) return prev
             const next = new Map(prev)
             next.set(tabId, {
                 ...current,
-                template: normalizedTemplate,
+                template,
                 selectedElementIds: [],
                 selectedBandId: null,
                 editingElementId: null,
-                elementIdCounter: computeElementIdCounter(normalizedTemplate),
+                elementIdCounter: computeElementIdCounter(template),
                 history: { ...current.history, past: [], future: [], baseSnapshot: null, textInputActive: false }
             })
             return next
@@ -900,10 +1072,11 @@ export default function Form() {
     function resetJsonTabToContent(tabId: string, content: string, saved: boolean): void {
         const current = jsonTabStatesRef.current.get(tabId)
         if (current === undefined) return
+        content = formatJson(content)
         const editorState = EditorState.create({
             doc: content,
             extensions: createJsonEditorExtensions(function (newContent: string) {
-                handleJsonContentChange(tabId, newContent)
+                handleJsonContentChange(newContent)
             })
         })
         setEditorStates(function (prev) { return new Map(prev).set(tabId, editorState) })
@@ -932,6 +1105,9 @@ export default function Form() {
     // For workspace renames, oldPath is empty, workspace is the old name, and newPath is the new name.
     // For entry renames, workspace is fixed and oldPath/newPath are file paths.
     function handleDeleteFile(workspace: string, filePath: string, isDirectory: boolean) {
+        layoutSourceChange.current?.({ workspace, path: filePath })
+        setLayoutFile(file => file?.workspace === workspace &&
+            (file.path === filePath || (isDirectory && file.path.startsWith(filePath + '/'))) ? undefined : file)
         const prefix = makeTabId(workspace, filePath)
         // Collect target tab IDs.
         const idsToClose: string[] = []
@@ -955,6 +1131,14 @@ export default function Form() {
     }
 
     function handleRenameFile(workspace: string, oldPath: string, newPath: string) {
+        layoutSourceChange.current?.({ workspace, path: oldPath, renamedTo: newPath })
+        setLayoutFile(file => {
+            if (file?.workspace !== workspace) return file
+            if (!oldPath) return { ...file, workspace: newPath }
+            if (file.path !== oldPath && !file.path.startsWith(oldPath + '/')) return file
+            const path = newPath + file.path.slice(oldPath.length)
+            return /\.layout$/i.test(path) ? { ...file, path } : undefined
+        })
         captureCurrentJsonEditorState()
         if (oldPath === '') {
             // Workspace rename: old workspace name is workspace and new workspace name is newPath.
@@ -1105,12 +1289,11 @@ export default function Form() {
     // lost. MCP-touched tabs additionally get the MCP badge. Events carrying
     // this browser's own instance id are ignored (a self-triggered reload
     // would wipe the undo history).
-    // The account-level default color mode drives the color form of newly
-    // created elements (reducer ADD_ELEMENT/ADD_ELEMENT_TO_PARENT).
-    useEffect(function () {
-        if (sysState.loginUser.id === undefined) return
-        dispatch({ type: 'SET_DEFAULT_COLOR_MODE', payload: { mode: sysState.loginUser.defaultColorMode } })
-    }, [sysState.loginUser.id, sysState.loginUser.defaultColorMode])
+    const accountColor = sysState.loginUser.defaultColorMode
+    if (sysState.loginUser.id !== undefined && activeState && activeState.defaultColorMode !== accountColor) {
+        if (pattern) setPattern({ ...pattern, state: { ...pattern.state, defaultColorMode: accountColor } })
+        else setTabStates(new Map(tabStates).set(activeTabId!, { ...activeState, defaultColorMode: accountColor }))
+    }
 
     useEffect(function () {
         if (sysState.loginUser.id === undefined) return
@@ -1146,13 +1329,16 @@ export default function Form() {
                 return
             }
             const tab = tabsRef.current.find(function (t) { return t.id === tabId })
-            if (tab === undefined) return
+            if (tab === undefined) {
+                if (event.action !== 'draft') layoutSourceChange.current?.(event)
+                return
+            }
             const label = event.workspace + '/' + event.path
             const editor = event.via === 'mcp' ? 'MCP' : event.account
             const sequence = nextActivityReloadSequence(tabId)
             if (event.action === 'draft') {
                 if (event.draftKind === 'report' && tab.type === 'report') {
-                    applyReportDraftToTab(tabId, parseTemplateJson(event.content) as ReportTemplate)
+                    applyReportDraftToTab(tabId, openReportDocument(event.content))
                 } else if (event.draftKind === 'json' && tab.type === 'json') {
                     resetJsonTabToContent(tabId, event.content, false)
                 }
@@ -1173,12 +1359,14 @@ export default function Form() {
                 Action.loadJsonFile(event.workspace, event.path).then(function (content) {
                     if (activityReloadSeqRef.current.get(tabId) !== sequence) return
                     resetJsonTabToContent(tabId, content, true)
+                    layoutSourceChange.current?.(event)
                     showActivityToast('info', event.via, activityMessage(ui.updatedReloaded, label, editor))
                 })
             }
         }
         function connect(): void {
             socket = new WebSocket(workspaceActivityWebSocketUrl())
+            if (reconnectTimer !== null) socket.onopen = () => layoutSourceChange.current?.()
             socket.onmessage = handleMessage
             socket.onclose = function () {
                 if (closed) return
@@ -1260,7 +1448,7 @@ export default function Form() {
                 const source = sources[i]!
                 if (ids.has(source.fontId)) continue
                 ids.add(source.fontId)
-                next.push({ name: source.fontId, path: source.fileName, extension: source.extension, version: source.fontId })
+                next.push({ name: source.fontId, path: source.fileName, extension: source.extension, version: source.fontId, postScriptName: source.resource.font.postScriptName })
             }
             next.sort(function (a, b) { return a.name.localeCompare(b.name) })
             return next
@@ -1314,16 +1502,20 @@ export default function Form() {
     // Keyboard shortcuts read state through refs to avoid re-registering listeners.
     const stateRef = useRef(activeState)
     const activeTabTypeRef = useRef(activeTabType)
+    const dispatchRef = useRef(dispatch)
     const handleSaveRef = useRef(handleSave)
     useLayoutEffect(function () {
         fontListRef.current = fontList
         fontRegistryRef.current = fontRegistry
         stateRef.current = activeState
         activeTabTypeRef.current = activeTabType
+        dispatchRef.current = dispatch
         handleSaveRef.current = handleSave
+        layoutActiveRef.current = layoutActive
     })
     useEffect(() => {
         function handleKeyDown(e: KeyboardEvent) {
+            const dispatch = dispatchRef.current
             const mod = e.metaKey || e.ctrlKey
             const key = e.key.toLowerCase()
 
@@ -1332,6 +1524,18 @@ export default function Form() {
             // dialog does not appear.
             if (isModalDialogOpen()) {
                 if (mod && key === 's') e.preventDefault()
+                return
+            }
+
+            if (layoutActiveRef.current) {
+                if (mod && key === 's') {
+                    e.preventDefault()
+                    saveLayout.current?.click()
+                } else if (mod && (key === 'z' || key === 'y') && !(e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable]'))) {
+                    e.preventDefault()
+                    const op = key === 'y' || e.shiftKey ? 'redo' : 'undo'
+                    saveLayout.current?.closest('[data-layout-toolbar]')?.querySelector<HTMLButtonElement>('[data-history="' + op + '"]')?.click()
+                }
                 return
             }
 
@@ -1431,7 +1635,7 @@ export default function Form() {
                             return { ...el, x: el.x + offset, y: el.y + offset }
                         })
                         Action.pasteElements(dispatch, targetBandId, shifted)
-                    } catch (_) {
+                    } catch {
                         // Ignore non-tsreport data.
                     }
                 })
@@ -1481,10 +1685,10 @@ export default function Form() {
     // atomically), and the subreport is wired to reference that file. Errors
     // propagate to the global handler (no local catch), matching save/load.
     function handlePlaceSubreport(elementId: string, bandId: string): void {
-        if (activeTab === null || activeTab.type !== 'report') return
-        const file = activeTab.file
+        if (!reportFile) return
+        const file = reportFile
         const folder = dirnamePosix(file.path)
-        const content = JSON.stringify(createDefaultTemplate(), null, 2)
+        const content = saveReportDocument(createDefaultTemplate(), 2)
         Action.createSubreportFile(file.workspace, folder, content).then(function (fileName) {
             Action.updateElement(dispatch, elementId, bandId, { templateExpression: "'" + fileName + "'" })
             Action.getJsonFiles(file.workspace).then(function (files) { updateJsonFiles(file.workspace, files) })
@@ -1494,19 +1698,32 @@ export default function Form() {
         })
     }
 
-    function handleCreateReport(workspace: string, parentPath: string, fileName: string): Promise<void> {
-        const fullName = fileName.endsWith('.report') ? fileName : fileName + '.report'
+    const [creatingFile, setCreatingFile] = useState<FileCreation>()
+    const [creatingBusy, setCreatingBusy] = useState(false)
+    async function createFile(name: string, folder: { workspace: string; path: string }) {
+        setCreatingBusy(true)
+        try {
+            const create = creatingFile!.extension === '.json' ? handleCreateJson : handleCreateReport
+            await create(folder.workspace, folder.path, name)
+            setWorkspaceReveal({ ...folder, seq: ++workspaceRevealSeqRef.current })
+            setCreatingFile(undefined)
+        } finally {
+            setCreatingBusy(false)
+        }
+    }
+
+    function handleCreateReport(workspace: string, parentPath: string, fullName: string): Promise<void> {
         const template = createDefaultTemplate()
         template.name = fullName.replace(/\.report$/, '')
-        return Action.saveTemplateAsNew(workspace, parentPath, fullName, template).then(function () {
+        return Action.saveTemplateAsNew(workspace, parentPath, fullName, template, true).then(function () {
+            openWorkspaceTab()
             Action.getJsonFiles(workspace).then(function (files) { updateJsonFiles(workspace, files) })
             const filePath = parentPath === '' ? fullName : parentPath + '/' + fullName
             openTab(workspace, filePath, template)
         })
     }
 
-    function handleCreateJson(workspace: string, parentPath: string, fileName: string): Promise<void> {
-        const fullName = fileName.endsWith('.json') ? fileName : fileName + '.json'
+    function handleCreateJson(workspace: string, parentPath: string, fullName: string): Promise<void> {
         const content = JSON.stringify({
             rows: [
                 { id: 1, name: "商品A", price: 1000, quantity: 2, category: "電子機器" },
@@ -1519,13 +1736,15 @@ export default function Form() {
             },
         }, null, 2)
         const filePath = parentPath === '' ? fullName : parentPath + '/' + fullName
-        return Action.saveJsonFile(workspace, filePath, content).then(function () {
+        return Action.saveJsonFile(workspace, filePath, content, true).then(function () {
+            openWorkspaceTab()
             Action.getJsonFiles(workspace).then(function (files) { updateJsonFiles(workspace, files) })
             openJsonTab(workspace, filePath, content)
         })
     }
 
     function handleOpenReport(workspace: string, filePath: string) {
+        openWorkspaceTab()
         // If already open, only switch tabs.
         const tabId = makeTabId(workspace, filePath)
         const currentTabs = tabsRef.current
@@ -1556,17 +1775,6 @@ export default function Form() {
         Action.loadTemplateTag(activeTab.file.workspace, activeTab.file.path, tag).then(function (result) {
             resetReportTabToTemplate(tabId, result.template, { kind: 'tag', tag: result.tag })
         })
-    }
-
-    function handlePromptNeeded() {
-        if (toastRef.current !== null) {
-            toastRef.current.show({
-                severity: 'info',
-                summary: ui.noReportLoaded,
-                detail: ui.noReportGuidance,
-                life: 3000
-            })
-        }
     }
 
     function handleLogout() {
@@ -1639,42 +1847,10 @@ export default function Form() {
         document.addEventListener('mouseup', onMouseUp)
     }
 
-    function validateTemplateExpressions(template: ReportTemplate): string[] {
-        const errors: string[] = []
-        for (let i = 0; i < template.bands.length; i++) {
-            const band = template.bands[i]
-            validateExpression(band.printWhenExpression, getBandDisplayLabel(band) + '.printWhenExpression', errors)
-            validateElementExpressions(band.elements, getBandDisplayLabel(band), errors)
-        }
-        return errors
-    }
 
-    function validateElementExpressions(elements: TemplateElement[], path: string, errors: string[]): void {
-        for (let i = 0; i < elements.length; i++) {
-            const el = elements[i]
-            const elPath = path + ' > ' + el.id
-            validateExpression(el.expression, elPath + '.expression', errors)
-            validateExpression(el.printWhenExpression, elPath + '.printWhenExpression', errors)
-            validateExpression(el.templateExpression, elPath + '.templateExpression', errors)
-            validateExpression(el.dataSourceExpression, elPath + '.dataSourceExpression', errors)
-            validateExpression(el.sourceExpression, elPath + '.sourceExpression', errors)
-            validateExpression(el.crosstabDataSourceExpression, elPath + '.crosstabDataSourceExpression', errors)
-            if (el.children.length > 0) {
-                validateElementExpressions(el.children, elPath, errors)
-            }
-        }
-    }
-
-    function validateExpression(value: string, path: string, errors: string[]): void {
-        if (value === '') return
-        const error = validateExpressionSource(value)
-        if (error !== null) {
-            errors.push(path + ': "' + value + '" — ' + error.message)
-        }
-    }
 
     function handlePreviewOpen() {
-        if (activeTab === null || activeState === null) return
+        if (activeState === null) return
 
         // Validate all expression syntax before preview.
         const expressionErrors = validateTemplateExpressions(activeState.template)
@@ -1690,6 +1866,11 @@ export default function Form() {
             return
         }
 
+        if (pattern) {
+            pattern.edit.preview(activeState.template)
+            return
+        }
+        if (activeTab === null) return
         const testDataPath = activeState.template.testDataPath
         if (testDataPath !== '') {
             Action.loadJsonFile(activeTab.file.workspace, testDataPath).then(function (text) {
@@ -1774,6 +1955,18 @@ export default function Form() {
         ? templateVersionSelections.get(activeTabId) ?? { kind: 'current' }
         : { kind: 'current' }
 
+    const [adjustingPaper, setAdjustingPaper] = useState<boolean | PdfSelection>(false)
+    const [temporaryGuide, setTemporaryGuide] = useState<ReportTemplate['underlay']>()
+    const guide = !pattern && !layoutActive ? reportState?.template.underlay : undefined
+    const paperUnderlay = guide && guide.visible !== (temporaryGuide === guide) ? guide : undefined
+    const tag = activeTemplateVersion.kind === 'tag' ? activeTemplateVersion.tag : null
+    const [paperContext, setPaperContext] = useState({ activeTabId, tag, guide })
+    if (paperContext.activeTabId !== activeTabId || paperContext.tag !== tag || paperContext.guide !== guide) {
+        setPaperContext({ activeTabId, tag, guide })
+        setTemporaryGuide(undefined)
+        setAdjustingPaper(false)
+    }
+
     // Get the JSON tab EditorState.
     const activeEditorState = activeTabId !== null ? editorStates.get(activeTabId) ?? null : null
 
@@ -1796,15 +1989,49 @@ export default function Form() {
 
     // Render the tab bar shared by all layouts.
     function renderTabBar() {
-        if (tabs.length === 0) return null
+        const limit = pattern?.edit.limit
+        const outside = limit && pattern?.state.template.bands.some(band => band.enabled && band.type === 'detail' &&
+            band.elements.some(element => !sourceLayer?.nativeIds.has(element.id) &&
+                (element.x < 0 || element.y < 0 || element.x + element.width > limit.width + 1e-8 ||
+                    element.y + element.height > limit.height + 1e-8)))
+        if (pattern) return <div className={styles.tabBar}>
+            <div className={styles.tab + ' ' + styles.activeTab}>
+                <i className="pi pi-objects-column" />
+                <span className={styles.tabLabel}>{inlineName}</span>
+            </div>
+            {pattern.edit.usage && <small style={{ alignSelf: 'center', whiteSpace: 'nowrap', marginInline: '0.5rem' }}>
+                {sysState.lang === 'ja'
+                    ? '全' + pattern.edit.usage.count + '件で共通（' + pattern.edit.usage.pages + 'ページ）'
+                    : 'Shared by ' + pattern.edit.usage.count + ' placements on ' + pattern.edit.usage.pages + ' page(s)'}
+            </small>}
+            {limit && <small role="status" style={{ alignSelf: 'center', color: outside ? 'var(--red-700)' : undefined }}>
+                {outside ? (sysState.lang === 'ja' ? '一部の枠で要素がはみ出します' : 'Some elements exceed smaller frames') :
+                    (sysState.lang === 'ja' ? '共通で使える範囲' : 'Shared bounds')}
+                {' '}{UnitUtils.ptToDisplayRounded(limit.width, pattern.state.displayUnit)} × {UnitUtils.ptToDisplayRounded(limit.height, pattern.state.displayUnit)} {UnitUtils.getUnitLabel(pattern.state.displayUnit)}
+            </small>}
+            {layoutDirty && <small className={styles.unsavedLayout}>{ui.unsaved}</small>}
+        </div>
+        if (tabs.length === 0 && !compositionOpen) return null
         return (
             <div className={styles.tabBar}>
+                {compositionOpen && <div className={styles.tab + (layoutActive ? ' ' + styles.activeTab : '') + (layoutDirty ? ' ' + styles.tabDirty : '')}>
+                    <button type="button" className={styles.layoutTab} aria-pressed={layoutActive} onClick={showComposition}>
+                        <i className="pi pi-objects-column" aria-hidden="true" />
+                        {!layoutFile && localLayoutName && <small>{ja ? 'この端末' : 'Local'}</small>}
+                        <span className={styles.tabLabel}>{layoutFile ? layoutFile.path.split('/').pop() : localLayoutName || (ja ? 'ページレイアウト' : 'Page layout')}</span>
+                    </button>
+                    {layoutDirty && <small className={styles.unsavedLayout}>{ui.unsaved}</small>}
+                    <button type="button" className={styles.tabClose + (layoutDirty ? ' ' + styles.tabDirtyDot : '')}
+                        aria-label={ui.close} disabled={layoutBusy} onClick={() => layoutDirty ? setCloseConfirmTabId(layoutTab) : closeComposition()}>
+                        {!layoutDirty && <i className="pi pi-times" />}
+                    </button>
+                </div>}
                 {tabs.map(function (tab) {
                     const dirty = isTabDirty(tab)
                     return (
                         <div key={tab.id}
-                            className={styles.tab + (tab.id === activeTabId ? ' ' + styles.activeTab : '') + (dirty ? ' ' + styles.tabDirty : '')}
-                            onClick={function () { switchTab(tab.id) }}
+                            className={styles.tab + (!layoutActive && tab.id === activeTabId ? ' ' + styles.activeTab : '') + (dirty ? ' ' + styles.tabDirty : '')}
+                            data-tab-id={tab.id} onClick={clickTab}
                         >
                             <span className={styles.tabIcon}>
                                 <i className={tab.type === 'report' ? 'pi pi-file' : 'pi pi-code'}></i>
@@ -1830,7 +2057,7 @@ export default function Form() {
     }
 
     function renderVersionBar() {
-        if (activeTabType !== 'report' || activeTab === null) return null
+        if (pattern || activeTabType !== 'report' || activeTab === null) return null
         const value = activeTemplateVersion.kind === 'current' ? 'current' : activeTemplateVersion.tag
         const versionOptions: TemplateVersionOption[] = [
             { label: ui.currentVersion, value: 'current', kind: 'current', date: '' }
@@ -1881,35 +2108,139 @@ export default function Form() {
                     <span>{ui.apiTags}</span>
                 </button>
                 {templateTags.length === 0 && <span className={styles.versionEmpty}>{ui.noTags}</span>}
+                <UnderlayTools ja={ja} disabled={!fontRegistry.has(DEFAULT_FONT_ID)} visible={!!paperUnderlay} open={() => setAdjustingPaper(true)}
+                    toggle={guide && (() => setTemporaryGuide(temporaryGuide === guide ? undefined : guide))} />
             </div>
         )
     }
 
     // Control the left panel display while keeping one WorkspacePanel instance so folder expansion state is preserved.
-    const showLeftPanel = activeTabType !== 'report' || (activeState !== null && activeState.isLayerPanelVisible)
-    const hasBottomPanel = activeTabType === 'report' || activeTabType === 'json'
+    const showLeftPanel = layoutActive ? layoutView.isLayerPanelVisible : activeTabType !== 'report' || (activeState !== null && activeState.isLayerPanelVisible)
+    const hasBottomPanel = layoutActive || activeTabType === 'report' || activeTabType === 'json'
     const workspaceAreaHeight = hasBottomPanel ? splitRatio + '%' : '100%'
+
+    function renderPatternFields(edit: PatternEdit, state: State) {
+        const element = getSelectedElement(state)
+        const bound = element?.kind === 'textField' ? amountSource(element.expression)
+            : element?.kind === 'image' ? element.sourceExpression : element?.expression
+        return <div className={styles.patternFields} style={{ height: workspaceAreaHeight }}>
+            <div className={panel.panelHeader}>{sysState.lang === 'ja' ? '紐付ける項目' : 'Fields to bind'}</div>
+            <p>{sysState.lang === 'ja' ? '枠内にドラッグして配置。文字・画像・バーコードを選択中は、クリックで紐付けます。' :
+                'Drag to place a field. Click to bind to a selected text field, image or barcode.'}</p>
+            {Object.entries(edit.values).map(([name, value]) => {
+                const props = element && patternBinding(element.kind, name)
+                const expression = patternBinding('textField', name)?.expression
+                const selected = !!props && (props.sourceExpression ?? props.expression) === bound
+                return <div key={name} className={styles.fieldSource} draggable={!!expression}
+                    onDragStart={event => {
+                        draggedExpression.current = expression!
+                        event.dataTransfer.effectAllowed = 'copy'
+                        event.dataTransfer.setData('application/x-layout-field', name)
+                    }}
+                    onDragEnd={() => { draggedExpression.current = null }}>
+                    {expression && <i className="pi pi-bars" aria-hidden="true" />}
+                    <button type="button" disabled={!props} title={String(value)}
+                        aria-pressed={selected}
+                        onClick={() => { if (!selected) Action.updateElement(dispatch, element!.id, state.selectedBandId!, props!) }}>
+                        <span>{name}</span><small>{String(value)}</small>
+                    </button>
+                </div>
+            })}
+        </div>
+    }
+
+    function renderWorkspace(selection?: FilePicker, reportSelection?: { workspace: string; path: string }) {
+        return <WorkspacePanel onLayout={workspaceLayout} picker={selection}
+            onCreate={setCreatingFile} onOpenReport={handleOpenReport} onOpenJson={handleOpenJson} onRenameFile={handleRenameFile} onDeleteFile={handleDeleteFile} onFileUploaded={handleFileUploaded} revealRequest={selection ? null : workspaceReveal}
+            currentFile={selection ? reportSelection ?? (picker?.create ? picker.folder : picker?.selected) ?? null : layoutActive ? layoutFile ?? null : currentFile} />
+    }
+
+    const ja = sysState.lang === 'ja'
+    const browseFolders: WorkspaceBrowser = (choose, selected) => renderWorkspace({ extension: '', folders: true,
+        choose: (workspace, path) => choose({ workspace, path }) }, selected)
+    const fileName = picker && documentStem(picker.name, '.json')
+    const invalidName = !fileName || /[\\/\u0000-\u001f]/.test(fileName)
+    const jsonNameRef = useRef<HTMLInputElement>(null)
+    const jsonInputRef = useRef<HTMLTextAreaElement>(null)
+    const jsonContent = picker?.create ? picker.content : undefined
+    const issue = picker?.attempted && jsonContent !== undefined ? jsonBindingIssue(jsonContent, ja) : undefined
+    const nameError = invalidName && picker?.attempted
+    const contentError = issue && picker?.attempted
+
+    async function readJson({ workspace, path }: {workspace: string; path: string}) {
+        const state = jsonTabStates.get(makeTabId(workspace, path))
+        return state && state.content !== state.originalContent ? state.content : Action.loadJsonFile(workspace, path)
+    }
+
+    async function chooseWorkspaceJson() {
+        if (!picker || picker.loading) return
+        const problem = picker.create && jsonBindingIssue(picker.content, ja)
+        if (picker.create && (invalidName || problem)) {
+            setPicker({ ...picker, attempted: true })
+            if (invalidName) jsonNameRef.current!.focus()
+            else {
+                const input = jsonInputRef.current!
+                input.focus()
+                if (problem && problem.offset !== undefined) input.setSelectionRange(problem.offset, problem.offset + 1)
+            }
+            return
+        }
+        setPicker({ ...picker, loading: true })
+        try {
+            if (picker.create) {
+                const { workspace, path: folder } = picker.folder
+                const name = fileName + '.json'
+                const path = folder ? folder + '/' + name : name
+                const create = async () => {
+                    await Action.saveJsonFile(workspace, path, formatJson(picker.content), true)
+                    setWorkspaceReveal({ workspace, path: folder, seq: ++workspaceRevealSeqRef.current })
+                    Action.getJsonFiles(workspace).then(files => updateJsonFiles(workspace, files))
+                }
+                if (!picker.prepare) await create()
+                await picker.bind(picker.content, path, picker.prepare ? create : undefined, workspace)
+            } else {
+                const { workspace, path } = picker.selected!
+                const text = await readJson({ workspace, path })
+                if (picker.prepare) {
+                    const issue = jsonBindingIssue(text, ja)
+                    if (issue) {
+                        setPicker({ ...picker, fileIssue: issue.message })
+                        return
+                    }
+                }
+                await picker.bind(text, path, undefined, workspace)
+            }
+            setPicker(undefined)
+        } finally {
+            setPicker(current => current && { ...current, loading: false })
+        }
+    }
 
     function renderLeftPanel() {
         return (
             <>
                 <div className={styles.leftPanel} ref={leftPanelRef} style={{ width: leftPanelWidth + 'px' }}>
-                    <div className={styles.workspaceArea} style={{ height: workspaceAreaHeight }}>
-                        <WorkspacePanel onCreateReport={handleCreateReport} onCreateJson={handleCreateJson} onOpenReport={handleOpenReport} onOpenJson={handleOpenJson} onRenameFile={handleRenameFile} onDeleteFile={handleDeleteFile} onFileUploaded={handleFileUploaded} revealRequest={workspaceReveal} currentFile={currentFile} />
+                    {pattern && renderPatternFields(pattern.edit, pattern.state)}
+                    <div className={styles.workspaceArea} hidden={!!pattern} style={{ height: workspaceAreaHeight }}>
+                        {renderWorkspace()}
                     </div>
-                    {activeTabType === 'report' && activeState !== null && (
+                    {layoutActive && <>
+                        <div className={styles.splitHandle} onMouseDown={handleSplitDragStart} />
+                        <div ref={setLayoutPanel} className={styles.layerArea} />
+                    </>}
+                    {!layoutActive && activeTabType === 'report' && activeState !== null && (
                         <>
                             <div className={styles.splitHandle} onMouseDown={handleSplitDragStart} />
                             <div className={styles.layerArea}>
-                                <LayerPanel state={activeState} dispatch={dispatch} messages={ui} />
+                                <LayerPanel editingPattern={!!pattern} state={activeState} dispatch={dispatch} messages={ui} />
                             </div>
                         </>
                     )}
-                    {activeTabType === 'json' && activeJsonState !== null && (
+                    {!layoutActive && activeTabType === 'json' && activeJsonState !== null && (
                         <>
                             <div className={styles.splitHandle} onMouseDown={handleSplitDragStart} />
                             <div className={styles.layerArea}>
-                                <JsonTreePanel content={activeJsonState.content} onNodeClick={handleJsonTreeNodeClick} />
+                                <JsonTreePanel parsed={jsonDocument!.parsed} error={jsonDocument!.error} onNodeClick={handleJsonTreeNodeClick} />
                             </div>
                         </>
                     )}
@@ -1917,6 +2248,51 @@ export default function Form() {
                 <div className={styles.leftPanelHandle} onMouseDown={handleLeftPanelDragStart} />
             </>
         )
+    }
+
+    function renderReportCanvas(activeState: State, artwork = false, showValues = false) {
+        return <Canvas showValues={showValues} embedded={!!pattern || artwork} draggedExpression={pattern ? draggedExpression : undefined}
+                                paperUnderlay={artwork ? undefined : paperUnderlay}
+                                nativeIds={sourceLayer?.nativeIds}
+                                patternSource={pattern && sourceLayer && <PatternSource {...sourceLayer}
+                                    template={pattern.edit.template} currentFile={reportFile ?? null} dataSource={null}
+                                    zoom={activeState.zoom} openReportTemplates={availableReportTemplates}
+                                    fontRegistry={fontRegistry} defaultFontId={DEFAULT_FONT_ID}
+                                    mathFontResource={mathFontResource} onClose={handlePreviewClose} />}
+                                messages={ui}
+                                state={activeState}
+                                dispatch={dispatch}
+                                fontRegistry={fontRegistry}
+                                defaultFontId={DEFAULT_FONT_ID}
+                                mathFonts={mathFonts}
+                                mathFontResource={mathFontResource}
+                                currentFile={reportFile ?? null}
+                                openReportTemplates={availableReportTemplates}
+                                suspended={isPdfImportDialogOpen}
+                                onPlaceSubreport={handlePlaceSubreport}
+                                onOpenImageSlice={function (elementId, bandId) { setImageSliceTarget({ bandId, elementId }) }}
+                            />
+    }
+
+    function renderProperties(activeState: State) {
+        return activeState.isPropertyPanelVisible && (
+                        <div className={styles.propertyPanel}>
+                            <PropertyPanel
+                                state={activeState}
+                                patternFrame={pattern?.edit.template.pageSettings}
+                                templateDisplayName={inlineName}
+                                fontRegistry={fontRegistry}
+                                dispatch={dispatch}
+                                fontList={fontList}
+                                jsonFiles={!pattern && activeTab !== null ? jsonFilesMap.get(activeTab.file.workspace) ?? [] : []}
+                                currentFile={reportFile ?? null}
+                                openReportTemplates={availableReportTemplates}
+                                onResolvedSubreportTemplates={(templates) => {
+                                    if (reportFile) cacheSubreportTemplates(reportFile.workspace, templates)
+                                }}
+                            />
+                        </div>
+                    )
     }
 
     function renderCenterPanel() {
@@ -1939,58 +2315,49 @@ export default function Form() {
                     <div className={styles.centerArea}>
                         {renderTabBar()}
                         {renderVersionBar()}
+                        {adjustingPaper && !pattern && <UnderlayDialog ja={ja} paper={activeState.template.pageSettings}
+                            initialPdf={adjustingPaper === true ? undefined : adjustingPaper}
+                            registry={fontRegistry} fontList={fontList} unit={activeState.displayUnit} value={guide}
+                            imageFromPng={async image => new Uint8Array(await image.arrayBuffer())}
+                            artwork={zoom => renderReportCanvas({ ...defaultState(), template: activeState.template, zoom }, true)}
+                            close={() => setAdjustingPaper(false)}
+                            apply={async underlay => {
+                                if (underlay !== guide) {
+                                    if (underlay && (4 * Math.ceil(underlay.image.byteLength / 3) > MAX_UPLOAD_BYTES ||
+                                        new Blob([saveReportDocument({ ...activeState.template, underlay }, 2)]).size > MAX_UPLOAD_BYTES)) {
+                                        throw new BusinessException(ja ? '下絵を含む帳票が32 MiBを超えます。画像を小さくしてください。' :
+                                            'The report with this underlay exceeds 32 MiB. Choose a smaller image.')
+                                    }
+                                    Action.updateReportSettings(dispatch, { underlay })
+                                }
+                                setTemporaryGuide(undefined)
+                                setAdjustingPaper(false)
+                            }} />}
                         <div className={styles.canvas}>
-                            <Canvas
-                                messages={ui}
-                                state={activeState}
-                                dispatch={dispatch}
-                                fontRegistry={fontRegistry}
-                                defaultFontId={DEFAULT_FONT_ID}
-                                mathFonts={mathFonts}
-                                mathFontResource={mathFontResource}
-                                currentFile={activeTab !== null ? activeTab.file : null}
-                                openReportTemplates={availableReportTemplates}
-                                suspended={isPdfImportDialogOpen}
-                                onPlaceSubreport={handlePlaceSubreport}
-                                onOpenImageSlice={function (elementId, bandId) { setImageSliceTarget({ bandId, elementId }) }}
-                            />
+                            {renderReportCanvas(activeState)}
                         </div>
                     </div>
-                    {activeState.isPropertyPanelVisible && (
-                        <div className={styles.propertyPanel}>
-                            <PropertyPanel
-                                state={activeState}
-                                dispatch={dispatch}
-                                fontList={fontList}
-                                jsonFiles={activeTab !== null ? jsonFilesMap.get(activeTab.file.workspace) ?? [] : []}
-                                currentFile={activeTab !== null ? activeTab.file : null}
-                                openReportTemplates={availableReportTemplates}
-                                onResolvedSubreportTemplates={(templates) => {
-                                    if (activeTab !== null && activeTab.type === 'report') {
-                                        cacheSubreportTemplates(activeTab.file.workspace, templates)
-                                    }
-                                }}
-                            />
-                        </div>
-                    )}
+                    {renderProperties(activeState)}
                 </>
             )
         }
-        if (hasAnyTab) {
-            return (
-                <div className={styles.centerArea}>
-                    {renderTabBar()}
-                    <div className={styles.canvasPlaceholder}>
-                        {ui.noReportGuidance}
-                    </div>
-                </div>
-            )
-        }
-        return (
+        const root = { workspace: sysState.loginUser.workspaceKey, path: '' }
+        return <div className={styles.centerArea}>
+            {(hasAnyTab || workspaceTab) && renderTabBar()}
             <div className={styles.canvasPlaceholder}>
-                {ui.noReportGuidance}
+                <div className={styles.fileChoices} role="group" aria-label={ui.create}>
+                    <button type="button" onClick={() => setCreatingFile({ ...root, extension: '.report' })}>
+                        <i className="pi pi-file-edit" aria-hidden />{ui.newReport}<small aria-hidden>{ja ? '帳票をデザイン' : 'Design a report'}</small>
+                    </button>
+                    <button type="button" onClick={() => workspaceLayout({ ...root, create: true, canWrite: true })}>
+                        <i className="pi pi-objects-column" aria-hidden />{ja ? '新規レイアウト' : 'New layout'}<small aria-hidden>{ja ? 'データを繰り返し配置' : 'Arrange repeating items'}</small>
+                    </button>
+                    <button type="button" onClick={() => setCreatingFile({ ...root, extension: '.json' })}>
+                        <i className="pi pi-code" aria-hidden />{ui.newJson}<small aria-hidden>{ja ? 'データを入力' : 'Enter data'}</small>
+                    </button>
+                </div>
             </div>
-        )
+        </div>
     }
 
     // Render the status bar.
@@ -2001,12 +2368,10 @@ export default function Form() {
                     <span className={styles.statusItem}>{activeTab.label}</span>
                     <span className={styles.statusSep}>|</span>
                     <span className={styles.statusItem}>JSON</span>
-                    {isJsonDirty && (
-                        <>
-                            <span className={styles.statusSep}>|</span>
-                            <span className={styles.statusItem}>{ui.unsaved}</span>
-                        </>
-                    )}
+                    <span className={styles.statusSep}>|</span>
+                    <span className={styles.statusItem} role="status">
+                        {savingJsonIds.has(activeTab.id) ? (ja ? '保存中' : 'Saving') : isJsonDirty ? ui.unsaved : (ja ? '保存済み' : 'Saved')}
+                    </span>
                 </>
             )
         }
@@ -2014,7 +2379,7 @@ export default function Form() {
             return (
                 <>
                     <span className={styles.statusItem}>
-                        {activeState.template.name}
+                        {inlineName ?? activeState.template.name}
                     </span>
                     <span className={styles.statusSep}>|</span>
                     <span className={styles.statusItem}>
@@ -2027,7 +2392,7 @@ export default function Form() {
                     </span>
                     <span className={styles.statusSep}>|</span>
                     <span className={styles.statusItem}>
-                        {Math.round(activeState.zoom * 100)}%
+                        {Math.round((pattern ? layoutDisplay.zoom : activeState.zoom) * 100)}%
                     </span>
                     {activeState.selectedBandId !== null && (
                         <>
@@ -2035,6 +2400,7 @@ export default function Form() {
                             <span className={styles.statusItem}>
                                 {(function () {
                                     const selectedBand = activeState.template.bands.find(function (b) { return b.id === activeState.selectedBandId })
+                                    if (pattern && selectedBand?.type === 'detail') return ui.itemContent
                                     return selectedBand !== undefined ? getLocalizedBandDisplayLabel(selectedBand, ui) : ''
                                 })()}
                                 {activeState.selectedElementIds.length === 1 ? ` > ${activeState.selectedElementIds[0]}` : ''}
@@ -2045,19 +2411,37 @@ export default function Form() {
                 </>
             )
         }
-        return <span className={styles.statusItem}>{ui.noReportLoaded}</span>
+        return <span className={styles.statusItem}>{ja ? 'ファイル未選択' : 'No file selected'}</span>
     }
 
-    return (
-        <div className={styles.editor}>
-            {/* Toolbar. */}
-            <div className={styles.toolbar}>
-                <Toolbar
-                    state={activeState !== null ? activeState : defaultState()}
-                    dispatch={dispatch}
+    const jsonText = !layoutActive && activeTabType === 'json' ? activeJsonState?.content : undefined
+    const jsonDocument = useJsonDocument(jsonText, ja)
+    const sourceJson = !compositionOpen && jsonDocument?.bindable ? activeTab?.file : undefined
+    const saveAndReturn = compositionOpen && jsonDocument?.bindable && isJsonDirty && !savingJsonIds.has(activeTabId!)
+    async function openFromJson(sourceJson?: { workspace: string; path: string }) {
+        if (isJsonDirty) {
+            const write = handleSave()
+            const doc = jsonViewRef.current?.state.doc
+            await write
+            if (activeTabIdRef.current !== activeTabId || layoutActiveRef.current || doc !== jsonViewRef.current?.state.doc) return
+        }
+        if (!sourceJson) return showComposition()
+        workspaceLayout({
+            create: true, canWrite: true, sourceJson,
+            workspace: sysState.loginUser.workspaceKey,
+            path: sourceJson.workspace === sysState.loginUser.workspaceKey ? dirnamePosix(sourceJson.path) : ''
+        })
+    }
+
+    function renderToolbar(layout?: LayoutControls) {
+        return <Toolbar layout={layout}
+                    state={layout || pattern ? layoutDisplay : activeState !== null ? activeState : defaultState()}
+                    layoutZoom={layout || pattern ? { fitting: layoutFit !== undefined, setFit: setLayoutFit } : undefined}
+                    dispatch={layout ? action => setLayoutView(prev => reducerWithHistory(prev, action)) : dispatch}
                     onPreview={handlePreviewOpen}
-                    isTemplateLoaded={isTemplateLoaded}
-                    onPromptNeeded={handlePromptNeeded}
+                    isTemplateLoaded={layout ? layout.hasDocument : isTemplateLoaded}
+                    hasReportTab={!!reportTab}
+                    hasLayoutTab={compositionOpen}
                     activeTabType={activeTabType}
                     onSave={handleSave}
                     onUndo={handleToolbarUndo}
@@ -2071,6 +2455,10 @@ export default function Form() {
                     onOpenOAuthSettings={function () { setIsOAuthDialogOpen(true) }}
                     onOpenExportData={function () { setIsExportDataDialogOpen(true) }}
                     onOpenImportData={function () { setIsImportDataDialogOpen(true) }}
+                    editingPattern={!!pattern}
+                    jsonLayout={saveAndReturn ? 'save-return' : sourceJson ? savingJsonIds.has(activeTabId!) ? 'saving' : isJsonDirty ? 'save' : 'create' : undefined}
+                    onOpenComposition={sourceJson || saveAndReturn ? () => openFromJson(sourceJson) : showComposition}
+                    pdfFontsReady={fontRegistry.has(DEFAULT_FONT_ID)}
                     onOpenPdfImport={function () { setIsPdfImportDialogOpen(true) }}
                     onOpenPasswordChange={function () { setIsPasswordDialogOpen(true) }}
                     onOpenUserManagement={function () { setIsUserManagementDialogOpen(true) }}
@@ -2078,17 +2466,164 @@ export default function Form() {
                     onFactoryReset={handleFactoryResetOpen}
                     onLogout={handleLogout}
                 />
+    }
+
+    if (!sysState.loginUser.workspaceKey) return <div className={styles.editor}>
+        <div className={styles.canvasPlaceholder} role="status" aria-busy="true">
+            <i className="pi pi-spin pi-spinner" aria-hidden />
+            <span>{ja ? 'ワークスペースを読み込んでいます' : 'Loading workspace'}</span>
+        </div>
+    </div>
+    return (
+        <div className={styles.editor} data-development={process.env.NODE_ENV === 'development' || undefined}>
+            {/* Toolbar. */}
+            <div className={styles.toolbar} ref={setLayoutTools}>
+                {!layoutActive && renderToolbar()}
             </div>
 
+            {picker && <Dialog visible modal header={ja ? 'JSONデータの紐付け' : 'Bind JSON data'}
+                style={{ width: '38rem', maxWidth: '95vw' }} closable={!picker.loading} closeOnEscape={!picker.loading}
+                onHide={() => setPicker(undefined)}
+                footer={<>
+                    <Button text size="small" label={ui.cancel} disabled={picker.loading} onClick={() => setPicker(undefined)} />
+                    <Button size="small" label={picker.prepare === 'stage' ? (ja ? 'このJSONを使う' : 'Use this JSON') :
+                        picker.create ? (ja ? '作成して紐付ける' : 'Create and bind') : (ja ? '選択して紐付ける' : 'Select and bind')}
+                        disabled={!picker.create && !picker.selected}
+                        loading={picker.loading} onClick={chooseWorkspaceJson} />
+                </>}>
+                <div inert={picker.loading} className={styles.jsonPicker}>
+                    <div role="group" aria-label="JSON">
+                        <Button size="small" icon="pi pi-folder-open" outlined={!!picker.create} aria-pressed={!picker.create}
+                            label={ja ? '既存のJSONを選択' : 'Existing JSON'} onClick={() => setPicker({ ...picker, create: false })} />
+                        <Button size="small" icon="pi pi-file-plus" outlined={!picker.create} aria-pressed={!!picker.create}
+                            label={ja ? '新しいJSONを作成' : 'New JSON'} onClick={() => setPicker({ ...picker, create: true })} />
+                    </div>
+                    <div style={{ height: picker.create ? '13rem' : 'min(45vh, 25rem)', display: 'flex', flexDirection: 'column' }}>
+                        {renderWorkspace({ extension: '.json', folders: picker.create, choose: (workspace, path) =>
+                            setPicker({ ...picker, fileIssue: undefined, [picker.create ? 'folder' : 'selected']: { workspace, path } }) })}
+                    </div>
+                    {picker.create ? <>
+                        <label>{ja ? 'ファイル名' : 'File name'}<FileNameInput extension=".json" ref={jsonNameRef} className={panel.input} value={picker.name}
+                            aria-invalid={nameError} aria-describedby={nameError ? 'json-name-error' : undefined}
+                            onChange={e => setPicker({ ...picker, name: e.target.value })} /></label>
+                        {nameError && <span id="json-name-error" role="alert">{fileName
+                            ? (ja ? '有効なファイル名を入力してください。' : 'Enter a valid file name.')
+                            : (ja ? 'ファイル名を入力してください。' : 'Enter a file name.')}</span>}
+                        <label>JSON<textarea ref={jsonInputRef} rows={6} spellCheck={false}
+                            onBlur={e => {
+                                const content = formatJson(e.target.value)
+                                if (content !== picker.content) setPicker({ ...picker, content })
+                            }} value={picker.content}
+                            aria-invalid={contentError} aria-describedby={contentError ? 'json-content-error' : undefined}
+                            onChange={e => setPicker({ ...picker, content: e.target.value })} /></label>
+                        {contentError && <span id="json-content-error" role="alert">{issue.message}</span>}
+                    </> : <span style={{ overflowWrap: 'anywhere' }}>{picker.selected ? '/' + picker.selected.path :
+                        (ja ? 'JSONファイルを選んでください。' : 'Select a JSON file.')}</span>}
+                    {!picker.create && picker.fileIssue && picker.selected && <div role="alert">
+                        {picker.fileIssue}
+                        <Button type="button" text size="small" icon="pi pi-file-edit" label={ja ? 'JSONを編集' : 'Edit JSON'}
+                            onClick={() => {
+                                const {workspace, path} = picker.selected!
+                                setPicker(undefined)
+                                handleOpenJson(workspace, path)
+                            }} />
+                    </div>}
+                </div>
+            </Dialog>}
             {/* Main body. */}
+            {creatingFile && <WorkspaceFileDialog ja={ja} extension={creatingFile.extension} initialName=""
+                destination={{ folder: creatingFile, browse: browseFolders }} busy={creatingBusy}
+                close={() => setCreatingFile(undefined)} save={createFile} />}
             <div className={styles.body}>
                 {showLeftPanel && renderLeftPanel()}
-                {renderCenterPanel()}
+                {!layoutActive && !pattern && renderCenterPanel()}
+                {compositionOpen && layoutActive && !fontRegistry.size && <div role="status" className={styles.centerArea}>
+                    {ja ? 'フォントを読み込んでいます' : 'Loading fonts'}
+                </div>}
+                {compositionOpen && fontRegistry.size > 0 && <CompositionEditor
+                    loadLayoutFonts={async (templates,ruleFonts) => {
+                        const names = new Set(ruleFonts)
+                        for (const template of templates) for (const band of template.bands) collectFontFamilies(band.elements, names)
+                        const registry = new Map(fontRegistryRef.current)
+                        const needed = fontList.filter(f=>names.has(f.name) && !registry.has(f.name))
+                        if (!needed.length) return registry
+                        const loaded = await Promise.all(needed.map(f=>loadFont('/api/fonts/'+f.path+'?v='+encodeURIComponent(f.version),f.name)))
+                        for (const resource of loaded) registry.set(resource.fontId,resource)
+                        setFontRegistry(previous=>{
+                            const next = new Map(previous)
+                            for (const resource of loaded) next.set(resource.fontId,resource)
+                            return next
+                        })
+                        return registry
+                    }}
+                    onDirtyChange={setLayoutDirty}
+                    onBusy={setLayoutBusy}
+                    renderToolbar={renderToolbar}
+                    view={layoutDisplay}
+                    onFitPage={layoutFit === undefined ? undefined : setLayoutFit}
+                    inline={pattern ? { valid: !validateTemplateExpressions(pattern.state.template).length, edit: pattern.edit, finish: finishDesign, canvas: showValues => renderReportCanvas(layoutDisplay, false, showValues),
+                        properties: renderProperties(layoutDisplay) } : undefined}
+                    back={() => { if (reportTab) switchTab(reportTab.id); else openWorkspaceTab() }}
+                    openJson={handleOpenJson}
+                    sourceChange={layoutSourceChange}
+                    readJson={async file => {
+                        const state = jsonTabStates.get(makeTabId(file.workspace, file.path))
+                        if (state && state.content !== state.originalContent) return { text: state.content, draft: true }
+                        return { text: await Action.loadLinkedJson(file.workspace, file.path), draft: false }
+                    }}
+                    chooseJson={(bind, prepare) => setPicker({
+                        bind, prepare, name: 'data.json',
+                        content: ja ? '[\n  {"name": "コーヒー", "price": 450},\n  {"name": "紅茶", "price": 400}\n]'
+                            : '[\n  {"name": "Coffee", "price": 450},\n  {"name": "Tea", "price": 400}\n]',
+                        folder: { workspace: sysState.loginUser.workspaceKey, path: '' }
+                    })}
+                    picking={!!picker}
+                    file={layoutFile}
+                    localName={localLayoutName}
+                    setFile={(file, name = '') => {
+                        setLayoutFile(file)
+                        setLocalLayoutName(name)
+                    }}
+                    browseReports={(choose, selected) => renderWorkspace({ extension: '.report',
+                        choose: (workspace, path) => choose({ workspace, path }) }, selected)}
+                    browseFolders={browseFolders}
+                    request={layoutRequest}
+                    consumeRequest={() => requestLayout(undefined)}
+                    reveal={(workspace, path) => setWorkspaceReveal({ workspace, path, seq: ++workspaceRevealSeqRef.current })}
+                    editPattern={editPattern}
+                    toolbar={pattern ? null : layoutTools}
+                    navigation={layoutPanel}
+                    status={layoutStatus}
+                    saveButton={saveLayout}
+                    tabs={layoutActive || pattern ? renderTabBar() : null}
+                    jsonFile={jsonTab && layoutJson ? { path: jsonTab.file.path, content: layoutJson.content } : undefined}
+                    visible={layoutActive || !!pattern}
+                    onHide={closeComposition}
+                    template={reportTab ? tabStates.get(reportTab.id)!.template : null}
+                    reportFile={reportTab?.file}
+                    currentFile={null}
+                    fontList={fontList}
+                    fontRegistry={fontRegistry}
+                    defaultFontId={DEFAULT_FONT_ID}
+                    mathFontResource={mathFontResource}
+                    openReportTemplates={noLinkedReports}
+                    loadBand={async function (file) {
+                        const state = tabStates.get(makeTabId(file.workspace, file.path))
+                        const template = state ? state.template : await Action.loadTemplateFromFile(file.workspace, file.path)
+                        const openReportTemplates = await resolveReportDependencies(file, template, otherReports(file), Action.resolveSubreportTemplates)
+                        if (!template.testDataPath) return { template, openReportTemplates, dataSource: { rows: [{}] } }
+                        const json = jsonTabStates.get(makeTabId(file.workspace, template.testDataPath))
+                        const content = json ? json.content : await Action.loadJsonFile(file.workspace, template.testDataPath)
+                        const dataSource = normalizeDataSource(JSON.parse(content))
+                        if (!dataSource) throw new Error('Invalid band data')
+                        return { template, openReportTemplates, dataSource }
+                    }}
+                />}
             </div>
 
             {/* Status bar. */}
-            <div className={styles.statusBar}>
-                {renderStatusBar()}
+            <div className={styles.statusBar} ref={setLayoutStatus}>
+                {!layoutActive && renderStatusBar()}
             </div>
 
             <Toast ref={toastRef} />
@@ -2101,7 +2636,7 @@ export default function Form() {
                     fontRegistry={fontRegistry}
                     defaultFontId={DEFAULT_FONT_ID}
                     mathFontResource={mathFontResource}
-                    currentFile={activeTab !== null ? activeTab.file : null}
+                    currentFile={reportFile ?? null}
                     dataSource={previewDataSource}
                     onClose={handlePreviewClose}
                 />
@@ -2153,25 +2688,16 @@ export default function Form() {
                 </div>
             </Dialog>
 
-            {/* Close confirmation dialog for dirty tabs. */}
-            <Dialog
-                header={ui.confirm}
-                visible={closeConfirmTabId !== null}
-                onHide={function () { setCloseConfirmTabId(null) }}
-                style={{ width: '24rem' }}
-                footer={
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                        <Button label={ui.cancel} severity="secondary" size="small" onClick={function () { setCloseConfirmTabId(null) }} />
-                        <Button label={ui.closeWithoutSaving} severity="danger" size="small" onClick={function () {
-                            const tabId = closeConfirmTabId
-                            setCloseConfirmTabId(null)
-                            if (tabId !== null) closeTab(tabId)
-                        }} />
-                    </div>
-                }
-            >
-                <p style={{ margin: 0 }}>{ui.unsavedCloseQuestion}</p>
-            </Dialog>
+            {layoutSwitch.dialog}
+            <DiscardDialog visible={closeConfirmTabId !== null}
+                message={ui.unsavedCloseQuestion} action={ui.closeWithoutSaving}
+                onCancel={() => setCloseConfirmTabId(null)}
+                onDiscard={() => {
+                    const tabId = closeConfirmTabId
+                    setCloseConfirmTabId(null)
+                    if (tabId === layoutTab) closeComposition()
+                    else if (tabId !== null) closeTab(tabId)
+                }} />
 
             {/* Delete confirmation dialog for public tags. */}
             <Dialog
@@ -2242,7 +2768,7 @@ export default function Form() {
                     onHide={function () { setImageSliceTarget(null) }}
                     state={activeState}
                     dispatch={dispatch}
-                    currentFile={activeTab !== null ? activeTab.file : null}
+                    currentFile={reportFile ?? null}
                     target={imageSliceTarget}
                 />
             )}
@@ -2250,13 +2776,17 @@ export default function Form() {
             {activeState !== null && (
                 <PdfImportDialog
                     visible={isPdfImportDialogOpen}
+                    useAsUnderlay={pattern ? undefined : (file, page) => {
+                        setIsPdfImportDialogOpen(false)
+                        setAdjustingPaper({ file, page })
+                    }}
                     onHide={function () { setIsPdfImportDialogOpen(false) }}
                     state={activeState}
                     dispatch={dispatch}
                     fontList={fontList}
                     fontRegistry={fontRegistry}
                     defaultFontId={DEFAULT_FONT_ID}
-                    currentFile={activeTab !== null ? activeTab.file : null}
+                    currentFile={reportFile ?? null}
                     onEmbeddedFontsImported={registerImportedPdfFonts}
                 />
             )}

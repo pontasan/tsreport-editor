@@ -11,12 +11,8 @@ export function fitScalePercent(fitScale: number): number {
     return Math.round(fitScale / CSS_PIXELS_PER_POINT * 100)
 }
 
-export function maximumPreviewScale(maxPageWidth: number, availableWidth: number): number {
-    return Math.min(CSS_PIXELS_PER_POINT, availableWidth / maxPageWidth)
-}
-
-export function previewAvailableWidth(viewportWidth: number): number {
-    return viewportWidth - 64
+export function maximumPreviewScale(width: number, height: number, availableWidth: number, availableHeight: number): number {
+    return Math.min(CSS_PIXELS_PER_POINT, availableWidth / width, availableHeight / height)
 }
 
 export function stepPreviewZoom(

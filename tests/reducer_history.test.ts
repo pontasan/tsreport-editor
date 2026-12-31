@@ -337,3 +337,35 @@ function getPathWidth(state: State): number {
     const element = band.elements.find(function (el) { return el.id === 'path1' })!
     return element.width
 }
+
+describe('Report paper history', () => {
+    it('keeps the image through element edits and restores placement and visibility on undo', () => {
+        let state = defaultState()
+        const original = state.template
+        const underlay = { name: 'draft.png', image: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), x: -8, y: 9,
+            ratio: 2, width: 100, height: 50, lockedRatio: true, visible: true, opacity: 0.35 }
+        state = reducerWithHistory(state, { type: 'UPDATE_REPORT_SETTINGS', payload: { settings: { underlay } } })
+        const first = state.template
+        expect(first.underlay).toBe(underlay)
+        expect(first.bands).toBe(original.bands)
+        state = reducerWithHistory(state, { type: 'ADD_ELEMENT', payload: {
+            bandId: first.bands.find(band => band.type === 'detail')!.id,
+            element: createDefaultElement('text', 'staticText', 10, 20, 30, 15),
+        } })
+        expect(state.template.underlay).toBe(underlay)
+        const second = state.template
+        state = reducerWithHistory(state, { type: 'UPDATE_REPORT_SETTINGS', payload: {
+            settings: { underlay: { ...underlay, x: 10, visible: false } },
+        } })
+        expect(state.template.underlay!.image).toBe(underlay.image)
+        state = reducerWithHistory(state, { type: 'UPDATE_REPORT_SETTINGS', payload: { settings: { underlay: undefined } } })
+        expect(state.template.underlay).toBeUndefined()
+        state = reducerWithHistory(state, { type: 'UNDO' })
+        expect(state.template.underlay).toMatchObject({ x: 10, visible: false })
+        for (const template of [second, first, original]) {
+            state = reducerWithHistory(state, { type: 'UNDO' })
+            expect(state.template).toBe(template)
+        }
+        expect(reducerWithHistory(state, { type: 'REDO' }).template).toBe(first)
+    })
+})
